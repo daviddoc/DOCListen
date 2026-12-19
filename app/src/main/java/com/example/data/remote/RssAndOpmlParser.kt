@@ -373,7 +373,19 @@ object RssAndOpmlParser {
                 cues.add(TranscriptCue(startMs = startMs, endMs = endMs, text = text))
             }
         }
-        return cues
+        if (cues.isNotEmpty()) return cues
+
+        // Fallback: plain text or HTML transcript without timestamps
+        val plain = stripHtml(trimmed)
+        if (plain.isBlank()) return emptyList()
+        return plain
+            .split(Regex("\n{2,}"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .take(400)
+            .map { para ->
+                TranscriptCue(startMs = 0L, endMs = 0L, text = para)
+            }
     }
 
     fun parseDurationMs(raw: String): Long {

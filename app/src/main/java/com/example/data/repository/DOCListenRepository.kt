@@ -18,15 +18,18 @@ import com.example.data.local.EpisodeEntity
 import com.example.data.local.PodcastEntity
 import com.example.data.local.QueueItemEntity
 import com.example.data.local.RadioStationEntity
+import com.example.data.model.AudiobookCatalogSource
 import com.example.data.model.AudiobookSource
 import com.example.data.model.ChapterItem
 import com.example.data.model.LibriVoxBookPreview
 import com.example.data.model.ListeningSummary
 import com.example.data.model.MediaFormat
 import com.example.data.model.PlayableAudio
+import com.example.data.model.PodcastDirectorySource
 import com.example.data.model.PodcastSearchResult
 import com.example.data.model.RadioStationPreview
 import com.example.data.model.TranscriptCue
+import kotlinx.coroutines.flow.first
 import com.example.data.remote.OpenAudioApis
 import com.example.data.remote.OpmlFeedEntry
 import com.example.data.remote.RssAndOpmlParser
@@ -152,7 +155,10 @@ class DOCListenRepository(
     }
 
     // --- Podcast Operations ---
-    suspend fun searchPodcastsRemote(query: String): List<PodcastSearchResult> = apis.searchPodcasts(query)
+    suspend fun searchPodcastsRemote(
+        query: String,
+        source: PodcastDirectorySource = PodcastDirectorySource.FYYD
+    ): List<PodcastSearchResult> = apis.searchPodcasts(query = query, source = source)
 
     suspend fun subscribeToPodcastRss(feedUrl: String, wifiOnly: Boolean): Result<PodcastEntity> =
         withContext(Dispatchers.IO) {
@@ -174,10 +180,20 @@ class DOCListenRepository(
                     parsed.podcast
                 }
                 db.podcastDao().upsert(mergedPodcast)
+                val existingGuids = db.episodeDao().observeByPodcast(cleanUrl).first().map { it.guid }.toSet()
                 db.episodeDao().insertIgnore(parsed.episodes)
+                val brandNewEpisodes = parsed.episodes.filter { it.guid !in existingGuids }
 
                 if (mergedPodcast.autoDownload && parsed.episodes.isNotEmpty()) {
-                    enqueueEpisodeDownload(parsed.episodes.first(), wifiOnly)
+                    val newest = parsed.episodes.first()
+                    if (newest.downloadStatus == "NONE") {
+                        enqueueEpisodeDownload(newest, wifiOnly)
+                    }
+                }
+                if (mergedPodcast.autoAddToQueue && brandNewEpisodes.isNotEmpty()) {
+                    brandNewEpisodes.take(3).forEach { ep ->
+                        addToQueue(episodeToPlayable(ep, mergedPodcast), playNext = false)
+                    }
                 }
                 mergedPodcast
             }
@@ -274,24 +290,32 @@ class DOCListenRepository(
             }.getOrDefault(emptyList())
         }
 
-    // --- Audiobooks (Local SAF + LibriVox) ---
-    suspend fun fetchLibriVoxCatalog(query: String = "", offset: Int = 0): List<LibriVoxBookPreview> =
-        apis.fetchLibriVoxBooks(query = query, offset = offset)
+    // --- Audiobooks (Local SAF + LibriVox + Internet Archive) ---
+    suspend fun fetchLibriVoxCatalog(
+        query: String = "",
+        source: AudiobookCatalogSource = AudiobookCatalogSource.LIBRIVOX,
+        offset: Int = 0
+    ): List<LibriVoxBookPreview> =
+        apis.fetchPublicAudiobooks(query = query, source = source, offset = offset)
 
     suspend fun importLibriVoxBook(preview: LibriVoxBookPreview): Result<AudiobookEntity> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val xml = apis.fetchRawText(preview.rssUrl)
-                val (rssArtwork, chapters) = RssAndOpmlParser.parseLibriVoxRssChapters(preview.id, xml)
-                if (chapters.isEmpty()) error("No se encontraron capítulos reproducibles en LibriVox")
+                val (artwork, chapters) = if (preview.source == AudiobookSource.INTERNET_ARCHIVE && preview.archiveIdentifier.isNotBlank()) {
+                    apis.fetchInternetArchiveChapters(preview.id, preview.archiveIdentifier)
+                } else {
+                    val xml = apis.fetchRawText(preview.rssUrl)
+                    RssAndOpmlParser.parseLibriVoxRssChapters(preview.id, xml)
+                }
+                if (chapters.isEmpty()) error("No se encontraron capítulos reproducibles en este catálogo")
                 val totalMs = chapters.sumOf { it.durationMs }.takeIf { it > 0 } ?: (preview.totalTimeSecs * 1000L)
                 val book = AudiobookEntity(
                     id = preview.id,
-                    sourceType = AudiobookSource.LIBRIVOX.name,
+                    sourceType = preview.source.name,
                     title = preview.title,
                     author = preview.author,
                     description = preview.description,
-                    artworkUri = rssArtwork,
+                    artworkUri = artwork.ifBlank { preview.artworkUrl },
                     rootUriOrRss = preview.rssUrl,
                     totalDurationMs = totalMs
                 )
@@ -303,27 +327,34 @@ class DOCListenRepository(
 
     suspend fun downloadLibriVoxBook(bookId: String, wifiOnly: Boolean) {
         val chapters = db.audiobookDao().getChaptersOnce(bookId)
+        chapters.filter { it.downloadStatus != "COMPLETED" }.forEach { ch ->
+            enqueueAudiobookChapterDownload(ch, wifiOnly)
+        }
+    }
+
+    suspend fun enqueueAudiobookChapterDownload(chapter: AudiobookChapterEntity, wifiOnly: Boolean) {
+        if (chapter.downloadStatus == "COMPLETED" || chapter.downloadStatus == "DOWNLOADING" || chapter.downloadStatus == "QUEUED") {
+            return
+        }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .build()
-        chapters.filter { it.downloadStatus != "COMPLETED" }.forEach { ch ->
-            db.audiobookDao().updateChapterDownload(ch.chapterId, "QUEUED", null)
-            val req = OneTimeWorkRequestBuilder<AudioDownloadWorker>()
-                .setConstraints(constraints)
-                .setInputData(
-                    Data.Builder()
-                        .putString(AudioDownloadWorker.KEY_MEDIA_ID, ch.chapterId)
-                        .putString(AudioDownloadWorker.KEY_AUDIO_URL, ch.audioUri)
-                        .putString(AudioDownloadWorker.KEY_TARGET_TYPE, AudioDownloadWorker.TYPE_CHAPTER)
-                        .build()
-                )
-                .build()
-            workManager.enqueueUniqueWork(
-                "dl_ch_${ch.chapterId.hashCode()}",
-                ExistingWorkPolicy.KEEP,
-                req
+        db.audiobookDao().updateChapterDownload(chapter.chapterId, "QUEUED", null)
+        val req = OneTimeWorkRequestBuilder<AudioDownloadWorker>()
+            .setConstraints(constraints)
+            .setInputData(
+                Data.Builder()
+                    .putString(AudioDownloadWorker.KEY_MEDIA_ID, chapter.chapterId)
+                    .putString(AudioDownloadWorker.KEY_AUDIO_URL, chapter.audioUri)
+                    .putString(AudioDownloadWorker.KEY_TARGET_TYPE, AudioDownloadWorker.TYPE_CHAPTER)
+                    .build()
             )
-        }
+            .build()
+        workManager.enqueueUniqueWork(
+            "dl_ch_${chapter.chapterId.hashCode()}",
+            ExistingWorkPolicy.KEEP,
+            req
+        )
     }
 
     suspend fun importLocalAudiobookFolder(treeUri: Uri): Result<AudiobookEntity> =
@@ -452,11 +483,33 @@ class DOCListenRepository(
         db.queueDao().replaceOrder(list.map { it.mediaId })
     }
 
+    suspend fun peekNextInQueue(currentMediaId: String): PlayableAudio? {
+        val list = db.queueDao().getQueueOnce()
+        val next = list.firstOrNull { it.mediaId != currentMediaId } ?: return null
+        return resolvePlayableFromQueue(next)
+    }
+
     suspend fun popNextInQueue(currentMediaId: String): PlayableAudio? {
         val list = db.queueDao().getQueueOnce()
         val next = list.firstOrNull { it.mediaId != currentMediaId } ?: return null
         db.queueDao().remove(next.mediaId)
         return resolvePlayableFromQueue(next)
+    }
+
+    suspend fun findNextEpisodeInPodcast(podcastFeedUrl: String, currentGuid: String): PlayableAudio? {
+        if (podcastFeedUrl.isBlank()) return null
+        val episodes = db.episodeDao().observeByPodcast(podcastFeedUrl).first()
+        if (episodes.isEmpty()) return null
+        val currentIdx = episodes.indexOfFirst { it.guid == currentGuid }
+        // Episodes are sorted newest-first; pick the adjacent next unplayed episode (newer if exists, else next older)
+        val candidate = if (currentIdx > 0) {
+            episodes.subList(0, currentIdx).lastOrNull { !it.isPlayed }
+                ?: episodes.drop(currentIdx + 1).firstOrNull { !it.isPlayed }
+        } else {
+            episodes.firstOrNull { it.guid != currentGuid && !it.isPlayed }
+        } ?: return null
+        val podcast = db.podcastDao().getByUrl(podcastFeedUrl)
+        return episodeToPlayable(candidate, podcast)
     }
 
     suspend fun resolvePlayableFromQueue(item: QueueItemEntity): PlayableAudio {

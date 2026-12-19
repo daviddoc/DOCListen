@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,9 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,12 +39,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.RadioStationEntity
+import com.example.data.model.RadioDefaultSection
 import com.example.data.model.RadioStationPreview
-import com.example.designsystem.InkBadge
-import com.example.designsystem.InkCard
 import com.example.designsystem.InkDialog
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkFilterChip
+import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
@@ -62,6 +67,8 @@ private data class SpainRadioFilter(
 
 private val spainRadioFilters = listOf(
     SpainRadioFilter("Todas"),
+    SpainRadioFilter("80's", tag = "80s"),
+    SpainRadioFilter("Eurodance", tag = "eurodance"),
     SpainRadioFilter("Noticias", tag = "news"),
     SpainRadioFilter("Música", tag = "music"),
     SpainRadioFilter("Deportes", tag = "sport"),
@@ -78,6 +85,8 @@ private val spainRadioFilters = listOf(
 
 private val radioGenreTags = listOf(
     "Top" to "",
+    "80's" to "80s",
+    "Eurodance" to "eurodance",
     "Noticias" to "news",
     "Jazz" to "jazz",
     "Clásica" to "classical",
@@ -91,6 +100,7 @@ private val radioGenreTags = listOf(
 
 @Composable
 fun RadioScreen(
+    defaultSection: RadioDefaultSection,
     spainState: AsyncLoadState<List<RadioStationPreview>>,
     discoveryState: AsyncLoadState<List<RadioStationPreview>>,
     favorites: List<RadioStationEntity>,
@@ -108,7 +118,15 @@ fun RadioScreen(
 ) {
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    var selectedMode by remember { mutableStateOf(RadioTabMode.SPAIN) }
+    val initialMode = remember(defaultSection) {
+        when (defaultSection) {
+            RadioDefaultSection.SPAIN -> RadioTabMode.SPAIN
+            RadioDefaultSection.EXPLORE -> RadioTabMode.EXPLORE
+            RadioDefaultSection.FAVORITES -> RadioTabMode.FAVORITES
+            RadioDefaultSection.RECENT -> RadioTabMode.RECENT
+        }
+    }
+    var selectedMode by remember(initialMode) { mutableStateOf(initialMode) }
     var spainQuery by remember { mutableStateOf("") }
     var selectedSpainFilter by remember { mutableStateOf("Todas") }
     var globalQuery by remember { mutableStateOf("") }
@@ -412,51 +430,89 @@ private fun RadioStationCard(
     onToggleFavorite: () -> Unit
 ) {
     val spacing = InkTheme.spacing
-    Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
-        InkCard(
-            emphasized = isPlayingHere,
-            onClick = onPlay
+    val colors = InkTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onPlay)
+                .padding(
+                    start = if (isPlayingHere) 0.dp else spacing.screenHorizontal,
+                    end = spacing.screenHorizontal - 8.dp,
+                    top = 11.dp,
+                    bottom = 11.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                InkMediaArtwork(
-                    url = artworkUrl,
-                    fallbackIcon = Icons.Rounded.Radio,
-                    size = 48.dp
+            if (isPlayingHere) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(44.dp)
+                        .background(colors.ink)
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Spacer(modifier = Modifier.width(spacing.screenHorizontal - 4.dp))
+            }
+            InkMediaArtwork(
+                url = artworkUrl,
+                fallbackIcon = Icons.Rounded.Radio,
+                size = 46.dp
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    style = InkTheme.typography.body.copy(
+                        fontWeight = if (isPlayingHere) FontWeight.ExtraBold else FontWeight.SemiBold
+                    ),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     if (isPlayingHere) {
-                        InkBadge(text = "EN EMISIÓN", inverted = true)
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Reproduciendo ahora",
+                            tint = colors.ink,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "SONANDO ·",
+                            style = InkTheme.typography.badge.copy(fontWeight = FontWeight.Bold),
+                            color = colors.ink,
+                            maxLines = 1
+                        )
                     }
-                    Text(
-                        text = name,
-                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                     Text(
                         text = subtitle,
                         style = InkTheme.typography.caption,
-                        color = InkTheme.colors.inkMuted,
+                        color = colors.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                InkIconButton(
-                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isFavorite) "Quitar de favoritos" else "Guardar en favoritos",
-                    bordered = false,
-                    onClick = onToggleFavorite
-                )
-                InkIconButton(
-                    icon = Icons.Rounded.PlayArrow,
-                    contentDescription = "Sintonizar emisora",
-                    inverted = isPlayingHere,
-                    onClick = onPlay
-                )
             }
+            InkIconButton(
+                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (isFavorite) "Quitar de favoritos" else "Guardar en favoritos",
+                bordered = false,
+                onClick = onToggleFavorite
+            )
+            InkIconButton(
+                icon = if (isPlayingHere) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                contentDescription = "Sintonizar emisora",
+                bordered = false,
+                onClick = onPlay
+            )
         }
+        InkHairlineDivider(
+            modifier = Modifier.padding(horizontal = spacing.screenHorizontal)
+        )
     }
 }
 

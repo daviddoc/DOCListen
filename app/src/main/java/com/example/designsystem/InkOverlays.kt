@@ -93,14 +93,17 @@ fun InkBottomSheetFrame(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = InkTheme.colors
-    val topShape = RoundedCornerShape(
-        topStart = if (InkTheme.shapes.style == InkShapeStyle.SQUARE) 0.dp else 18.dp,
-        topEnd = if (InkTheme.shapes.style == InkShapeStyle.SQUARE) 0.dp else 18.dp
-    )
+    val topRadius = when (InkTheme.shapes.style) {
+        InkShapeStyle.SQUARE -> 0.dp
+        InkShapeStyle.ROUNDED -> 22.dp
+        InkShapeStyle.PILL -> 28.dp
+    }
+    val topShape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 2.dp)
             .clip(topShape)
             .background(colors.paper, topShape)
             .border(InkTheme.spacing.strokeStrong, colors.borderStrong, topShape)

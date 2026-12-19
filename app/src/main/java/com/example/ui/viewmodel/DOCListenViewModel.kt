@@ -12,16 +12,23 @@ import com.example.data.local.EpisodeEntity
 import com.example.data.local.PodcastEntity
 import com.example.data.local.QueueItemEntity
 import com.example.data.local.RadioStationEntity
+import com.example.data.model.AudiobookCatalogSource
+import com.example.data.model.BackgroundSyncInterval
+import com.example.data.model.InboxSwipeAction
 import com.example.data.model.InkFontChoice
 import com.example.data.model.LibriVoxBookPreview
 import com.example.data.model.ListeningSummary
 import com.example.data.model.MediaFormat
 import com.example.data.model.PlayableAudio
+import com.example.data.model.PodcastDefaultSection
+import com.example.data.model.PodcastDirectorySource
 import com.example.data.model.PodcastSearchResult
+import com.example.data.model.RadioDefaultSection
 import com.example.data.model.RadioStationPreview
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.data.remote.OpmlFeedEntry
+import com.example.data.repository.BackgroundSyncScheduler
 import com.example.designsystem.InkShapeStyle
 import com.example.player.PlaybackUiState
 import com.example.player.SleepTimerState
@@ -104,8 +111,14 @@ class DOCListenViewModel(
     private val _radioDiscovery = MutableStateFlow<AsyncLoadState<List<RadioStationPreview>>>(AsyncLoadState.Idle)
     val radioDiscovery: StateFlow<AsyncLoadState<List<RadioStationPreview>>> = _radioDiscovery.asStateFlow()
 
+    private val _selectedPodcastDirectory = MutableStateFlow(PodcastDirectorySource.FYYD)
+    val selectedPodcastDirectory: StateFlow<PodcastDirectorySource> = _selectedPodcastDirectory.asStateFlow()
+
     private val _podcastDiscovery = MutableStateFlow<AsyncLoadState<List<PodcastSearchResult>>>(AsyncLoadState.Idle)
     val podcastDiscovery: StateFlow<AsyncLoadState<List<PodcastSearchResult>>> = _podcastDiscovery.asStateFlow()
+
+    private val _selectedAudiobookCatalog = MutableStateFlow(AudiobookCatalogSource.ARCHIVE_ES)
+    val selectedAudiobookCatalog: StateFlow<AudiobookCatalogSource> = _selectedAudiobookCatalog.asStateFlow()
 
     private val _libriVoxDiscovery = MutableStateFlow<AsyncLoadState<List<LibriVoxBookPreview>>>(AsyncLoadState.Idle)
     val libriVoxDiscovery: StateFlow<AsyncLoadState<List<LibriVoxBookPreview>>> = _libriVoxDiscovery.asStateFlow()
@@ -125,8 +138,8 @@ class DOCListenViewModel(
     init {
         loadSpainRadios()
         loadTopRadios()
-        searchPodcasts("tecnología ciencia historia")
-        loadLibriVoxCatalog("")
+        searchPodcasts("", PodcastDirectorySource.FYYD)
+        loadLibriVoxCatalog("", AudiobookCatalogSource.ARCHIVE_ES)
     }
 
     fun clearStatusBanner() {
@@ -248,12 +261,18 @@ class DOCListenViewModel(
     }
 
     // --- Podcast Actions ---
-    fun searchPodcasts(query: String) {
+    fun searchPodcasts(query: String, source: PodcastDirectorySource = _selectedPodcastDirectory.value) {
+        _selectedPodcastDirectory.value = source
         viewModelScope.launch {
             _podcastDiscovery.value = AsyncLoadState.Loading
-            runCatching { repo.searchPodcastsRemote(query) }
+            runCatching { repo.searchPodcastsRemote(query, source) }
                 .onSuccess { _podcastDiscovery.value = AsyncLoadState.Success(it) }
-                .onFailure { _podcastDiscovery.value = AsyncLoadState.Error("No se pudieron cargar podcasts del directorio.") }
+                .onFailure { e ->
+                    _podcastDiscovery.value = AsyncLoadState.Error(
+                        e.message?.takeIf { it.isNotBlank() }
+                            ?: "No se pudieron cargar podcasts desde ${source.label}."
+                    )
+                }
         }
     }
 
@@ -338,12 +357,18 @@ class DOCListenViewModel(
     }
 
     // --- Audiobook Actions ---
-    fun loadLibriVoxCatalog(query: String) {
+    fun loadLibriVoxCatalog(query: String, source: AudiobookCatalogSource = _selectedAudiobookCatalog.value) {
+        _selectedAudiobookCatalog.value = source
         viewModelScope.launch {
             _libriVoxDiscovery.value = AsyncLoadState.Loading
-            runCatching { repo.fetchLibriVoxCatalog(query = query) }
+            runCatching { repo.fetchLibriVoxCatalog(query = query, source = source) }
                 .onSuccess { _libriVoxDiscovery.value = AsyncLoadState.Success(it) }
-                .onFailure { _libriVoxDiscovery.value = AsyncLoadState.Error("No se pudo consultar el catálogo público LibriVox.") }
+                .onFailure { e ->
+                    _libriVoxDiscovery.value = AsyncLoadState.Error(
+                        e.message?.takeIf { it.isNotBlank() }
+                            ?: "No se pudo consultar el catálogo ${source.label}."
+                    )
+                }
         }
     }
 
@@ -533,12 +558,52 @@ class DOCListenViewModel(
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     fun setShapeStyle(style: InkShapeStyle) = viewModelScope.launch { prefsRepo.setShapeStyle(style) }
     fun setFontChoice(font: InkFontChoice) = viewModelScope.launch { prefsRepo.setFontChoice(font) }
+    fun setDefaultRadioSection(section: RadioDefaultSection) = viewModelScope.launch { prefsRepo.setDefaultRadioSection(section) }
+    fun setDefaultPodcastSection(section: PodcastDefaultSection) = viewModelScope.launch { prefsRepo.setDefaultPodcastSection(section) }
     fun setRewindSeconds(sec: Int) = viewModelScope.launch { prefsRepo.setRewindSeconds(sec) }
     fun setForwardSeconds(sec: Int) = viewModelScope.launch { prefsRepo.setForwardSeconds(sec) }
     fun setSmartRewind(enabled: Boolean) = viewModelScope.launch { prefsRepo.setSmartRewind(enabled) }
-    fun setWifiOnlyDownloads(enabled: Boolean) = viewModelScope.launch { prefsRepo.setWifiOnlyDownloads(enabled) }
+    fun setWifiOnlyDownloads(enabled: Boolean, context: android.content.Context) = viewModelScope.launch {
+        prefsRepo.setWifiOnlyDownloads(enabled)
+        BackgroundSyncScheduler.schedule(context, preferences.value.backgroundSyncInterval, enabled)
+    }
     fun setAutoDeletePlayed(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoDeletePlayed(enabled) }
     fun setShakeToResetSleep(enabled: Boolean) = viewModelScope.launch { prefsRepo.setShakeToResetSleep(enabled) }
+    fun setSleepTimerTactileWarning(enabled: Boolean) = viewModelScope.launch { prefsRepo.setSleepTimerTactileWarning(enabled) }
+    fun setAutoPlayNextAudiobookChapter(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoPlayNextAudiobookChapter(enabled) }
+    fun setAutoPlayNextPodcastEpisode(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoPlayNextPodcastEpisode(enabled) }
+    fun setBackgroundSyncInterval(interval: BackgroundSyncInterval, context: android.content.Context) = viewModelScope.launch {
+        prefsRepo.setBackgroundSyncInterval(interval)
+        BackgroundSyncScheduler.schedule(context, interval, preferences.value.wifiOnlyDownloads)
+        showStatus(
+            if (interval == BackgroundSyncInterval.OFF) "Actualización en segundo plano desactivada"
+            else "Feeds programados: ${interval.label}"
+        )
+    }
+    fun setAutoDownloadNextAudiobookChapter(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoDownloadNextAudiobookChapter(enabled)
+    }
+    fun setSwipeDownToMinimizePlayer(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setSwipeDownToMinimizePlayer(enabled)
+    }
+    fun setMiniPlayerHorizontalSwipe(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setMiniPlayerHorizontalSwipe(enabled)
+    }
+    fun setInboxSwipeRightAction(action: InboxSwipeAction) = viewModelScope.launch {
+        prefsRepo.setInboxSwipeRightAction(action)
+    }
+    fun setInboxSwipeLeftAction(action: InboxSwipeAction) = viewModelScope.launch {
+        prefsRepo.setInboxSwipeLeftAction(action)
+    }
+    fun setSpeedForFormat(format: MediaFormat, speed: Float) = viewModelScope.launch {
+        prefsRepo.setSpeedForFormat(format, speed)
+    }
+    fun setSkipSilenceForFormat(format: MediaFormat, enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setSkipSilenceForFormat(format, enabled)
+    }
+    fun setVoiceBoostForFormat(format: MediaFormat, enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setVoiceBoostForFormat(format, enabled)
+    }
 
     companion object {
         fun factory(container: DOCListenContainer): ViewModelProvider.Factory =

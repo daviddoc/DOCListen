@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
@@ -71,12 +73,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.BookmarkEntity
@@ -93,6 +99,7 @@ import com.example.designsystem.InkDialog
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkOutlinedButton
+import com.example.designsystem.InkPrimaryButton
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkTheme
 import com.example.player.PlaybackUiState
@@ -112,6 +119,7 @@ fun NowPlayingScreen(
     isCurrentEpisodeDownloaded: Boolean,
     isCurrentRadioFavorite: Boolean,
     onClose: () -> Unit,
+    onOpenPodcastSubscription: (String) -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -125,13 +133,15 @@ fun NowPlayingScreen(
     onSetSkipSilence: (Boolean) -> Unit,
     onSetVoiceBoost: (Boolean) -> Unit,
     onStartSleepMinutes: (Int) -> Unit,
-    onStartSleepEndOfItem: () -> Unit,
+    onStartSleepEndOfItem: (Int) -> Unit,
     onExtendSleep: () -> Unit,
     onCancelSleep: () -> Unit,
     onSelectChapter: (ChapterItem) -> Unit,
     onAddBookmark: (label: String, note: String) -> Unit,
     onDeleteBookmark: (Long) -> Unit,
-    onPlayQueueItem: (QueueItemEntity) -> Unit
+    onPlayQueueItem: (QueueItemEntity) -> Unit,
+    onCancelAutoNext: () -> Unit,
+    onPlayAutoNextNow: () -> Unit
 ) {
     var activeSheet by remember { mutableStateOf<PlayerToolSheet?>(null) }
     var showBookmarkDialog by remember { mutableStateOf(false) }
@@ -164,6 +174,10 @@ fun NowPlayingScreen(
         }
     }
 
+    val volumePercent = ((volumeLevel / maxVolume.toFloat()) * 100f)
+        .roundToInt()
+        .coerceIn(0, 100)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -174,22 +188,46 @@ fun NowPlayingScreen(
             .testTag("now_playing_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
+        val swipeDownThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+        val swipeDownModifier = if (prefs.swipeDownToMinimizePlayer) {
+            Modifier.pointerInput(prefs.swipeDownToMinimizePlayer) {
+                var dragSum = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragSum = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        if (dragAmount > 0f) dragSum += dragAmount
+                    },
+                    onDragEnd = {
+                        if (dragSum >= swipeDownThresholdPx) {
+                            onClose()
+                        }
+                        dragSum = 0f
+                    },
+                    onDragCancel = { dragSum = 0f }
+                )
+            }
+        } else {
+            Modifier
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
         ) {
-            // Minimal, calm, intuitive top bar
+            // Minimal, spacious top bar with large, unmistakable collapse chevron + swipe-down gesture
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(swipeDownModifier)
                     .padding(horizontal = spacing.screenHorizontal - 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                InkIconButton(
+                PlayerTransportIcon(
                     icon = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "Minimizar reproductor",
-                    bordered = false,
+                    iconSize = 34.dp,
+                    touchSize = 50.dp,
                     onClick = onClose,
                     modifier = Modifier.testTag("player_collapse_btn")
                 )
@@ -229,23 +267,25 @@ fun NowPlayingScreen(
                 }
 
                 if (item != null && item.format != MediaFormat.RADIO) {
-                    InkIconButton(
+                    PlayerTransportIcon(
                         icon = Icons.Rounded.BookmarkAdd,
                         contentDescription = "Guardar marcador rápido",
-                        bordered = false,
+                        iconSize = 26.dp,
+                        touchSize = 50.dp,
                         onClick = { showBookmarkDialog = true },
                         modifier = Modifier.testTag("player_add_bookmark_btn")
                     )
                 } else if (item != null) {
-                    InkIconButton(
+                    PlayerTransportIcon(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = "Reconectar emisora",
-                        bordered = false,
+                        iconSize = 26.dp,
+                        touchSize = 50.dp,
                         onClick = onRetry,
                         modifier = Modifier.testTag("player_reconnect_btn")
                     )
                 } else {
-                    Spacer(modifier = Modifier.size(48.dp))
+                    Spacer(modifier = Modifier.size(50.dp))
                 }
             }
 
@@ -262,6 +302,8 @@ fun NowPlayingScreen(
                 }
             } else {
                 val isRadio = item.format == MediaFormat.RADIO
+                val isPodcast = item.format == MediaFormat.PODCAST
+                val isAudiobook = item.format == MediaFormat.AUDIOBOOK
                 val fallbackIcon = when (item.format) {
                     MediaFormat.RADIO -> Icons.Rounded.Radio
                     MediaFormat.PODCAST -> Icons.Rounded.Podcasts
@@ -275,9 +317,9 @@ fun NowPlayingScreen(
                 ) {
                     val compactHeight = maxHeight < 520.dp
                     val artworkSize = when {
-                        maxHeight < 460.dp -> 156.dp
-                        maxHeight < 560.dp -> 208.dp
-                        else -> 252.dp
+                        maxHeight < 460.dp -> 148.dp
+                        maxHeight < 560.dp -> 196.dp
+                        else -> 244.dp
                     }
 
                     Column(
@@ -286,41 +328,115 @@ fun NowPlayingScreen(
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = spacing.screenHorizontal),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = if (compactHeight) Arrangement.spacedBy(12.dp) else Arrangement.SpaceEvenly
+                        verticalArrangement = if (compactHeight) Arrangement.spacedBy(10.dp) else Arrangement.SpaceEvenly
                     ) {
-                        // 1. Editorial Artwork Frame
-                        InkMediaArtwork(
-                            url = item.artworkUrl,
-                            fallbackIcon = fallbackIcon,
-                            size = artworkSize
-                        )
+                        // 1. Editorial Artwork Frame (also supports swipe-down to minimize)
+                        Box(modifier = swipeDownModifier) {
+                            InkMediaArtwork(
+                                url = item.artworkUrl,
+                                fallbackIcon = fallbackIcon,
+                                size = artworkSize
+                            )
+                        }
 
-                        // 2. Title + Subtitle + Inline Quick Actions (mirroring modern audio players)
+                        // 2. Title + Format-specific Subtitle/Chapter + Inline Quick Action
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = InkTheme.typography.title.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 19.sp
-                                    ),
-                                    color = colors.ink,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = playbackState.liveIcyTitle
-                                        ?: playbackState.activeChapter?.title
-                                        ?: item.subtitle,
-                                    style = InkTheme.typography.subtitle,
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (isAudiobook) {
+                                    // Book title above + LARGE bold Chapter title as main hero
+                                    val chapterTitle = playbackState.activeChapter?.title ?: item.subtitle
+                                    Text(
+                                        text = item.title,
+                                        style = InkTheme.typography.subtitle.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = chapterTitle,
+                                        style = InkTheme.typography.title.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 22.sp,
+                                            lineHeight = 27.sp
+                                        ),
+                                        color = colors.ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text(
+                                        text = item.title,
+                                        style = InkTheme.typography.title.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 20.sp,
+                                            lineHeight = 25.sp
+                                        ),
+                                        color = colors.ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    if (isPodcast && item.parentId.isNotBlank()) {
+                                        // Tappable Podcast subscription link -> navigates to subscription & description
+                                        val linkShape = InkTheme.shapes.control(roundedRadius = 8.dp, pillRadius = 16.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 36.dp)
+                                                .clip(linkShape)
+                                                .clickable { onOpenPodcastSubscription(item.parentId) }
+                                                .padding(end = 6.dp, top = 2.dp, bottom = 2.dp)
+                                                .testTag("player_podcast_title_link"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Podcasts,
+                                                contentDescription = null,
+                                                tint = colors.ink,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = item.subtitle.ifBlank { "Ver suscripción" },
+                                                style = InkTheme.typography.body.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 15.sp
+                                                ),
+                                                color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = "Ir a la suscripción del podcast",
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        val activeCh = playbackState.activeChapter?.title
+                                        if (!activeCh.isNullOrBlank()) {
+                                            Text(
+                                                text = activeCh,
+                                                style = InkTheme.typography.caption,
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = playbackState.liveIcyTitle ?: item.subtitle,
+                                            style = InkTheme.typography.subtitle.copy(fontSize = 15.sp),
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
 
                             Spacer(modifier = Modifier.width(8.dp))
@@ -372,6 +488,58 @@ fun NowPlayingScreen(
                             }
                         }
 
+                        // 3-second silence Auto-Next countdown banner
+                        val autoNextSec = playbackState.pendingAutoNextCountdownSec
+                        if (autoNextSec != null) {
+                            InkCard(
+                                emphasized = true,
+                                contentPadding = 12.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_auto_next_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    InkBadge(
+                                        text = "SILENCIO • ${autoNextSec}s",
+                                        inverted = true
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Siguiente: ${playbackState.pendingAutoNextTitle.orEmpty()}",
+                                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    InkOutlinedButton(
+                                        text = "Cancelar",
+                                        onClick = onCancelAutoNext,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("player_auto_next_cancel_btn")
+                                    )
+                                    InkPrimaryButton(
+                                        text = "Reproducir ya",
+                                        onClick = onPlayAutoNextNow,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("player_auto_next_now_btn")
+                                    )
+                                }
+                            }
+                        }
+
                         // 3. Progress Scrubber or Live Indicator
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (!isRadio) {
@@ -394,7 +562,7 @@ fun NowPlayingScreen(
                                 ) {
                                     Text(
                                         text = formatDurationMs(playbackState.positionMs),
-                                        style = InkTheme.typography.caption,
+                                        style = InkTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
                                         color = colors.inkSecondary
                                     )
                                     val rem = ((maxDur - sliderPos) / playbackState.speed)
@@ -402,7 +570,7 @@ fun NowPlayingScreen(
                                         .coerceAtLeast(0L)
                                     Text(
                                         text = "-${formatDurationMs(rem)}",
-                                        style = InkTheme.typography.caption,
+                                        style = InkTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
                                         color = colors.inkMuted
                                     )
                                 }
@@ -425,7 +593,7 @@ fun NowPlayingScreen(
                             }
                         }
 
-                        // 4. Primary Icon Transport Row
+                        // 4. Primary Enlarged Icon Transport Row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -435,13 +603,16 @@ fun NowPlayingScreen(
                                 PlayerTransportIcon(
                                     icon = Icons.Rounded.SkipPrevious,
                                     contentDescription = "Capítulo anterior o inicio",
+                                    iconSize = 34.dp,
+                                    touchSize = 52.dp,
                                     onClick = onPrevious,
                                     modifier = Modifier.testTag("player_prev_btn")
                                 )
                                 PlayerTransportIcon(
                                     icon = if (prefs.rewindSeconds >= 25) Icons.Rounded.Replay30 else Icons.Rounded.Replay10,
                                     contentDescription = "Retroceder ${prefs.rewindSeconds} segundos",
-                                    iconSize = 30.dp,
+                                    iconSize = 38.dp,
+                                    touchSize = 56.dp,
                                     onClick = onRewind,
                                     modifier = Modifier.testTag("player_rewind_btn")
                                 )
@@ -450,7 +621,7 @@ fun NowPlayingScreen(
                             // Central high-contrast Play/Pause circle
                             Box(
                                 modifier = Modifier
-                                    .size(72.dp)
+                                    .size(78.dp)
                                     .clip(CircleShape)
                                     .background(colors.ink, CircleShape)
                                     .border(spacing.strokeStrong, colors.borderStrong, CircleShape)
@@ -462,14 +633,14 @@ fun NowPlayingScreen(
                                     CircularProgressIndicator(
                                         color = colors.paper,
                                         strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(30.dp)
                                     )
                                 } else {
                                     Icon(
                                         imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir",
                                         tint = colors.paper,
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(42.dp)
                                     )
                                 }
                             }
@@ -478,20 +649,23 @@ fun NowPlayingScreen(
                                 PlayerTransportIcon(
                                     icon = if (prefs.forwardSeconds <= 15) Icons.Rounded.Forward10 else Icons.Rounded.Forward30,
                                     contentDescription = "Avanzar ${prefs.forwardSeconds} segundos",
-                                    iconSize = 30.dp,
+                                    iconSize = 38.dp,
+                                    touchSize = 56.dp,
                                     onClick = onForward,
                                     modifier = Modifier.testTag("player_forward_btn")
                                 )
                                 PlayerTransportIcon(
                                     icon = Icons.Rounded.SkipNext,
                                     contentDescription = "Siguiente capítulo o cola",
+                                    iconSize = 34.dp,
+                                    touchSize = 52.dp,
                                     onClick = onNext,
                                     modifier = Modifier.testTag("player_next_btn")
                                 )
                             }
                         }
 
-                        // 5. Device Volume Control Row
+                        // 5. Enlarged Device Volume Control Row + Live Percentage Readout
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -499,7 +673,8 @@ fun NowPlayingScreen(
                             PlayerTransportIcon(
                                 icon = Icons.AutoMirrored.Rounded.VolumeDown,
                                 contentDescription = "Bajar volumen",
-                                iconSize = 22.dp,
+                                iconSize = 28.dp,
+                                touchSize = 48.dp,
                                 onClick = {
                                     val next = (volumeLevel.roundToInt() - 1).coerceAtLeast(0)
                                     volumeLevel = next.toFloat()
@@ -530,18 +705,32 @@ fun NowPlayingScreen(
                             PlayerTransportIcon(
                                 icon = Icons.AutoMirrored.Rounded.VolumeUp,
                                 contentDescription = "Subir volumen",
-                                iconSize = 22.dp,
+                                iconSize = 28.dp,
+                                touchSize = 48.dp,
                                 onClick = {
                                     val next = (volumeLevel.roundToInt() + 1).coerceAtMost(maxVolume)
                                     volumeLevel = next.toFloat()
                                     audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
                                 }
                             )
+                            Text(
+                                text = "$volumePercent%",
+                                style = InkTheme.typography.caption.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                ),
+                                color = colors.ink,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .testTag("player_volume_percent")
+                            )
                         }
                     }
                 }
 
-                // 6. Floating Bottom Tool Icon Dock (monochrome Ink Design System pill)
+                // 6. Floating Bottom Tool Icon Dock with larger, crisp 28dp icons
                 PlayerBottomIconDock(
                     speed = playbackState.speed,
                     isRadio = isRadio,
@@ -549,7 +738,7 @@ fun NowPlayingScreen(
                     sleepActive = sleepState.isActive,
                     sleepLabel = when (sleepState.mode) {
                         SleepTimerMode.MINUTES -> "${(sleepState.remainingSeconds + 59) / 60}m"
-                        SleepTimerMode.END_OF_ITEM -> "FIN"
+                        SleepTimerMode.END_OF_ITEM -> if (sleepState.remainingItems > 1) "${sleepState.remainingItems}c" else "FIN"
                         SleepTimerMode.OFF -> null
                     },
                     hasBookmarksOrChapters = bookmarks.isNotEmpty() || playbackState.chapters.isNotEmpty(),
@@ -563,7 +752,7 @@ fun NowPlayingScreen(
         }
     }
 
-    // Modal Bottom Sheet for the 5 bottom dock tools
+    // Modal Bottom Sheet with RectangleShape so InkBottomSheetFrame's custom corners/border are NEVER clipped
     val openSheet = activeSheet
     if (openSheet != null && item != null) {
         val isRadio = item.format == MediaFormat.RADIO
@@ -571,8 +760,9 @@ fun NowPlayingScreen(
         ModalBottomSheet(
             onDismissRequest = { activeSheet = null },
             sheetState = sheetState,
+            shape = RectangleShape,
             containerColor = Color.Transparent,
-            scrimColor = colors.ink.copy(alpha = 0.35f),
+            scrimColor = colors.ink.copy(alpha = 0.4f),
             dragHandle = null
         ) {
             InkBottomSheetFrame(title = openSheet.title) {
@@ -676,12 +866,13 @@ private fun PlayerTransportIcon(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    iconSize: androidx.compose.ui.unit.Dp = 26.dp
+    iconSize: Dp = 30.dp,
+    touchSize: Dp = 48.dp
 ) {
     val colors = InkTheme.colors
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = touchSize, minHeight = touchSize)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -709,21 +900,20 @@ private fun PlayerBottomIconDock(
 ) {
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    val dockShape = InkTheme.shapes.container(roundedRadius = 24.dp, pillRadius = 32.dp)
+    val dockShape = InkTheme.shapes.container(roundedRadius = 26.dp, pillRadius = 34.dp)
 
     Column(
         modifier = modifier
             .clip(dockShape)
             .background(colors.paper, dockShape)
             .border(spacing.strokeStrong, colors.borderStrong, dockShape)
-            .padding(top = 8.dp, bottom = 6.dp, start = 8.dp, end = 8.dp)
+            .padding(top = 8.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
             .testTag("player_bottom_dock"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Subtle editorial handle indicator
         Box(
             modifier = Modifier
-                .width(34.dp)
+                .width(36.dp)
                 .height(3.dp)
                 .background(colors.inkMuted, CircleShape)
         )
@@ -760,29 +950,32 @@ private fun PlayerBottomIconDock(
             // 4. Speed & Voice FX
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
                     .clip(CircleShape)
                     .clickable { onOpenSheet(PlayerToolSheet.AUDIO_FX) }
                     .testTag("dock_speed_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                val pillShape = InkTheme.shapes.badge(roundedRadius = 12.dp)
+                val pillShape = InkTheme.shapes.badge(roundedRadius = 14.dp)
                 Box(
                     modifier = Modifier
                         .then(
                             if (hasAudioFxActive) {
                                 Modifier
                                     .background(colors.ink, pillShape)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
                             } else {
-                                Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
                             }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (isRadio) "VOZ" else formatSpeedLabel(speed),
-                        style = InkTheme.typography.button.copy(fontWeight = FontWeight.Bold),
+                        style = InkTheme.typography.button.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        ),
                         color = if (hasAudioFxActive) colors.paper else colors.ink,
                         textAlign = TextAlign.Center,
                         maxLines = 1
@@ -792,30 +985,30 @@ private fun PlayerBottomIconDock(
             // 5. Sleep Timer
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
                     .clip(CircleShape)
                     .clickable { onOpenSheet(PlayerToolSheet.SLEEP) }
                     .testTag("dock_sleep_btn"),
                 contentAlignment = Alignment.Center
             ) {
                 if (sleepActive && !sleepLabel.isNullOrBlank()) {
-                    val pillShape = InkTheme.shapes.badge(roundedRadius = 12.dp)
+                    val pillShape = InkTheme.shapes.badge(roundedRadius = 14.dp)
                     Row(
                         modifier = Modifier
                             .background(colors.ink, pillShape)
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Bedtime,
                             contentDescription = "Temporizador activo",
                             tint = colors.paper,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = sleepLabel,
-                            style = InkTheme.typography.badge,
+                            style = InkTheme.typography.badge.copy(fontSize = 12.sp),
                             color = colors.paper,
                             maxLines = 1
                         )
@@ -825,7 +1018,7 @@ private fun PlayerBottomIconDock(
                         imageVector = Icons.Rounded.Bedtime,
                         contentDescription = "Temporizador de apagado",
                         tint = colors.ink,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }
@@ -844,14 +1037,14 @@ private fun DockIconButton(
     val colors = InkTheme.colors
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(42.dp)
                 .then(
                     if (highlighted) Modifier.border(1.5.dp, colors.borderStrong, CircleShape)
                     else Modifier
@@ -862,7 +1055,7 @@ private fun DockIconButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = colors.ink,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(28.dp)
             )
         }
     }

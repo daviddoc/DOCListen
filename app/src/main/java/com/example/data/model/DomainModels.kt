@@ -18,7 +18,22 @@ enum class DownloadStatus {
 
 enum class AudiobookSource {
     LOCAL_SAF,
-    LIBRIVOX
+    LIBRIVOX,
+    INTERNET_ARCHIVE
+}
+
+enum class PodcastDirectorySource(val label: String) {
+    FYYD("fyyd"),
+    GPODDER("gPodder"),
+    PODCAST_INDEX("Podcast Index"),
+    APPLE("Apple")
+}
+
+enum class AudiobookCatalogSource(val label: String) {
+    LIBRIVOX("LibriVox"),
+    ARCHIVE_ES("Archive Español"),
+    ARCHIVE_BOOKS("Archive Libros"),
+    ARCHIVE_SPOKEN("Clásicos Audio")
 }
 
 enum class SleepTimerMode {
@@ -40,20 +55,71 @@ enum class InkFontChoice(val label: String) {
     IOSEVKA("Iosevka Mono")
 }
 
+enum class RadioDefaultSection(val label: String) {
+    SPAIN("España"),
+    EXPLORE("Explorar"),
+    FAVORITES("Favoritas"),
+    RECENT("Recientes")
+}
+
+enum class PodcastDefaultSection(val label: String) {
+    INBOX("Bandeja"),
+    SUBS("Suscripciones"),
+    DOWNLOADS("Descargas"),
+    DISCOVER("Descubrir")
+}
+
+enum class BackgroundSyncInterval(val hours: Long, val label: String) {
+    OFF(0L, "Desactivado"),
+    H6(6L, "Cada 6 h"),
+    H12(12L, "Cada 12 h"),
+    H24(24L, "Cada 24 h")
+}
+
+enum class InboxSwipeAction(val label: String) {
+    QUEUE("Encolar"),
+    ARCHIVE("Archivar"),
+    DOWNLOAD("Descargar"),
+    NONE("Desactivado")
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val shapeStyle: InkShapeStyle = InkShapeStyle.ROUNDED,
     val fontChoice: InkFontChoice = InkFontChoice.PUBLIC_SANS,
+    val defaultRadioSection: RadioDefaultSection = RadioDefaultSection.SPAIN,
+    val defaultPodcastSection: PodcastDefaultSection = PodcastDefaultSection.INBOX,
+    // Legacy global defaults kept as fallback
     val defaultSpeed: Float = 1.0f,
     val skipSilence: Boolean = false,
     val voiceBoost: Boolean = false,
+    // Independent per-format audio profiles
+    val podcastSpeed: Float = 1.0f,
+    val podcastSkipSilence: Boolean = false,
+    val podcastVoiceBoost: Boolean = false,
+    val audiobookSpeed: Float = 1.0f,
+    val audiobookSkipSilence: Boolean = false,
+    val audiobookVoiceBoost: Boolean = false,
+    val radioVoiceBoost: Boolean = false,
+    // Playback & sleep timer
     val rewindSeconds: Int = 15,
     val forwardSeconds: Int = 30,
     val smartRewind: Boolean = true,
     val wifiOnlyDownloads: Boolean = true,
     val autoDeletePlayed: Boolean = true,
     val shakeToResetSleepTimer: Boolean = true,
-    val defaultSleepMinutes: Int = 30
+    val sleepTimerTactileWarning: Boolean = true,
+    val defaultSleepMinutes: Int = 30,
+    val autoPlayNextAudiobookChapter: Boolean = true,
+    val autoPlayNextPodcastEpisode: Boolean = true,
+    // Background sync & prefetch
+    val backgroundSyncInterval: BackgroundSyncInterval = BackgroundSyncInterval.H12,
+    val autoDownloadNextAudiobookChapter: Boolean = true,
+    // Configurable gestures
+    val swipeDownToMinimizePlayer: Boolean = true,
+    val miniPlayerHorizontalSwipe: Boolean = true,
+    val inboxSwipeRightAction: InboxSwipeAction = InboxSwipeAction.QUEUE,
+    val inboxSwipeLeftAction: InboxSwipeAction = InboxSwipeAction.ARCHIVE
 )
 
 data class ChapterItem(
@@ -97,7 +163,8 @@ data class PodcastSearchResult(
     val author: String,
     val artworkUrl: String,
     val genre: String,
-    val trackCount: Int
+    val trackCount: Int,
+    val source: PodcastDirectorySource = PodcastDirectorySource.APPLE
 )
 
 data class RadioStationPreview(
@@ -123,7 +190,10 @@ data class LibriVoxBookPreview(
     val totalTimeSecs: Long,
     val rssUrl: String,
     val archiveUrl: String,
-    val numSections: Int
+    val numSections: Int,
+    val source: AudiobookSource = AudiobookSource.LIBRIVOX,
+    val archiveIdentifier: String = "",
+    val artworkUrl: String = ""
 )
 
 data class ListeningSummary(

@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,11 +40,14 @@ import com.example.designsystem.InkFilterChip
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkPageHeader
 import com.example.designsystem.InkScreenScaffold
+import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
 import com.example.designsystem.InkSwitchRow
 import com.example.designsystem.InkTheme
 import com.example.ui.components.InkMediaArtwork
 import java.util.Locale
+
+private enum class EpisodeDetailFilter { ALL, UNPLAYED, DOWNLOADED }
 
 @Composable
 fun PodcastDetailScreen(
@@ -59,11 +64,25 @@ fun PodcastDetailScreen(
 ) {
     val spacing = InkTheme.spacing
     val colors = InkTheme.colors
-    var filterUnplayedOnly by remember { mutableStateOf(false) }
+    var filterMode by remember { mutableStateOf(EpisodeDetailFilter.ALL) }
+    var sortOldestFirst by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
-    val filtered = remember(episodes, filterUnplayedOnly) {
-        if (filterUnplayedOnly) episodes.filter { !it.isPlayed } else episodes
+    val filtered = remember(episodes, filterMode, sortOldestFirst, searchQuery) {
+        val base = when (filterMode) {
+            EpisodeDetailFilter.ALL -> episodes
+            EpisodeDetailFilter.UNPLAYED -> episodes.filter { !it.isPlayed }
+            EpisodeDetailFilter.DOWNLOADED -> episodes.filter { it.downloadStatus == "COMPLETED" }
+        }.let { list ->
+            val q = searchQuery.trim()
+            if (q.isBlank()) list
+            else list.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.descriptionHtml.contains(q, ignoreCase = true)
+            }
+        }
+        if (sortOldestFirst) base.sortedBy { it.publishedAt } else base.sortedByDescending { it.publishedAt }
     }
 
     InkScreenScaffold(
@@ -147,26 +166,52 @@ fun PodcastDetailScreen(
                 }
 
                 item {
-                    Row(
+                    InkSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = "Buscar episodio en este podcast...",
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = spacing.screenHorizontal, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = spacing.screenHorizontal, vertical = 4.dp)
+                            .testTag("podcast_detail_search")
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        InkFilterChip(
-                            label = "Todos (${episodes.size})",
-                            selected = !filterUnplayedOnly,
-                            onClick = { filterUnplayedOnly = false }
-                        )
-                        InkFilterChip(
-                            label = "Sin escuchar (${episodes.count { !it.isPlayed }})",
-                            selected = filterUnplayedOnly,
-                            onClick = { filterUnplayedOnly = true }
-                        )
+                        item {
+                            InkFilterChip(
+                                label = "Todos (${episodes.size})",
+                                selected = filterMode == EpisodeDetailFilter.ALL,
+                                onClick = { filterMode = EpisodeDetailFilter.ALL }
+                            )
+                        }
+                        item {
+                            InkFilterChip(
+                                label = "Sin escuchar (${episodes.count { !it.isPlayed }})",
+                                selected = filterMode == EpisodeDetailFilter.UNPLAYED,
+                                onClick = { filterMode = EpisodeDetailFilter.UNPLAYED }
+                            )
+                        }
+                        item {
+                            InkFilterChip(
+                                label = "Offline (${episodes.count { it.downloadStatus == "COMPLETED" }})",
+                                selected = filterMode == EpisodeDetailFilter.DOWNLOADED,
+                                onClick = { filterMode = EpisodeDetailFilter.DOWNLOADED }
+                            )
+                        }
+                        item {
+                            InkFilterChip(
+                                label = if (sortOldestFirst) "Antiguos ↑" else "Recientes ↓",
+                                selected = sortOldestFirst,
+                                onClick = { sortOldestFirst = !sortOldestFirst },
+                                modifier = Modifier.testTag("podcast_detail_sort_btn")
+                            )
+                        }
                     }
                 }
 
-                item { InkSectionHeader(title = "Episodios") }
+                item { InkSectionHeader(title = "Episodios (${filtered.size})") }
 
                 items(filtered, key = { it.guid }) { ep ->
                     PodcastEpisodeCard(

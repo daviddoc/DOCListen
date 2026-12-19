@@ -26,8 +26,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BookmarkEntity
+import com.example.data.model.BackgroundSyncInterval
+import com.example.data.model.InboxSwipeAction
 import com.example.data.model.InkFontChoice
 import com.example.data.model.ListeningSummary
+import com.example.data.model.MediaFormat
+import com.example.data.model.PodcastDefaultSection
+import com.example.data.model.RadioDefaultSection
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.designsystem.InkBadge
@@ -55,12 +60,26 @@ fun SettingsAndStatsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetShapeStyle: (InkShapeStyle) -> Unit,
     onSetFontChoice: (InkFontChoice) -> Unit,
+    onSetDefaultRadioSection: (RadioDefaultSection) -> Unit,
+    onSetDefaultPodcastSection: (PodcastDefaultSection) -> Unit,
     onSetRewindSeconds: (Int) -> Unit,
     onSetForwardSeconds: (Int) -> Unit,
     onSetSmartRewind: (Boolean) -> Unit,
+    onSetAutoNextAudiobook: (Boolean) -> Unit,
+    onSetAutoNextPodcast: (Boolean) -> Unit,
     onSetWifiOnly: (Boolean) -> Unit,
     onSetAutoDelete: (Boolean) -> Unit,
     onSetShakeSleep: (Boolean) -> Unit,
+    onSetSleepTactileWarning: (Boolean) -> Unit,
+    onSetBackgroundSyncInterval: (BackgroundSyncInterval) -> Unit,
+    onSetAutoDownloadNextChapter: (Boolean) -> Unit,
+    onSetSwipeDownPlayer: (Boolean) -> Unit,
+    onSetMiniPlayerSwipe: (Boolean) -> Unit,
+    onSetInboxSwipeRight: (InboxSwipeAction) -> Unit,
+    onSetInboxSwipeLeft: (InboxSwipeAction) -> Unit,
+    onSetFormatSpeed: (MediaFormat, Float) -> Unit,
+    onSetFormatSkipSilence: (MediaFormat, Boolean) -> Unit,
+    onSetFormatVoiceBoost: (MediaFormat, Boolean) -> Unit,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
     onExportJsonBackup: () -> Unit,
@@ -172,6 +191,70 @@ fun SettingsAndStatsScreen(
                 }
             }
 
+            // Default Sections on Startup
+            item { InkSectionHeader(title = "Sección inicial por defecto") }
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Al abrir Radio",
+                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            listOf(RadioDefaultSection.SPAIN, RadioDefaultSection.EXPLORE),
+                            listOf(RadioDefaultSection.FAVORITES, RadioDefaultSection.RECENT)
+                        ).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                row.forEach { sec ->
+                                    InkFilterChip(
+                                        label = sec.label,
+                                        selected = prefs.defaultRadioSection == sec,
+                                        onClick = { onSetDefaultRadioSection(sec) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("default_radio_${sec.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Al abrir Podcasts",
+                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            listOf(PodcastDefaultSection.INBOX, PodcastDefaultSection.SUBS),
+                            listOf(PodcastDefaultSection.DOWNLOADS, PodcastDefaultSection.DISCOVER)
+                        ).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                row.forEach { sec ->
+                                    InkFilterChip(
+                                        label = sec.label,
+                                        selected = prefs.defaultPodcastSection == sec,
+                                        onClick = { onSetDefaultPodcastSection(sec) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("default_podcast_${sec.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Playback & Downloads Preferences
             item { InkSectionHeader(title = "Reproducción y descargas") }
             item {
@@ -203,6 +286,20 @@ fun SettingsAndStatsScreen(
             }
             item {
                 InkSwitchRow(
+                    title = "Siguiente capítulo automático (3s)",
+                    subtitle = "En audiolibros, espera 3 segundos de silencio y pasa al siguiente capítulo",
+                    checked = prefs.autoPlayNextAudiobookChapter,
+                    onCheckedChange = onSetAutoNextAudiobook,
+                    modifier = Modifier.testTag("settings_auto_next_audiobook")
+                )
+                InkSwitchRow(
+                    title = "Siguiente episodio automático (3s)",
+                    subtitle = "En podcasts, espera 3 segundos de silencio y reproduce el siguiente episodio",
+                    checked = prefs.autoPlayNextPodcastEpisode,
+                    onCheckedChange = onSetAutoNextPodcast,
+                    modifier = Modifier.testTag("settings_auto_next_podcast")
+                )
+                InkSwitchRow(
                     title = "Retroceso inteligente (Smart Rewind)",
                     subtitle = "Retrocede 4s al reanudar tras una pausa larga",
                     checked = prefs.smartRewind,
@@ -215,10 +312,24 @@ fun SettingsAndStatsScreen(
                     onCheckedChange = onSetShakeSleep
                 )
                 InkSwitchRow(
+                    title = "Aviso táctil al final del temporizador",
+                    subtitle = "Vibración sutil 10s antes de pausar por si quieres agitar y extender",
+                    checked = prefs.sleepTimerTactileWarning,
+                    onCheckedChange = onSetSleepTactileWarning,
+                    modifier = Modifier.testTag("settings_sleep_tactile")
+                )
+                InkSwitchRow(
                     title = "Descargar solo con Wi-Fi",
-                    subtitle = "Ahorra datos móviles en episodios y capítulos de LibriVox",
+                    subtitle = "Ahorra datos móviles en episodios y audiolibros públicos",
                     checked = prefs.wifiOnlyDownloads,
                     onCheckedChange = onSetWifiOnly
+                )
+                InkSwitchRow(
+                    title = "Autodescargar siguiente capítulo",
+                    subtitle = "En audiolibros online, precarga el siguiente capítulo en segundo plano",
+                    checked = prefs.autoDownloadNextAudiobookChapter,
+                    onCheckedChange = onSetAutoDownloadNextChapter,
+                    modifier = Modifier.testTag("settings_prefetch_chapter")
                 )
                 InkSwitchRow(
                     title = "Autolimpieza tras escuchar",
@@ -226,6 +337,222 @@ fun SettingsAndStatsScreen(
                     checked = prefs.autoDeletePlayed,
                     onCheckedChange = onSetAutoDelete
                 )
+            }
+
+            // Background Sync Schedule
+            item { InkSectionHeader(title = "Sincronización periódica (WorkManager)") }
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Actualizar feeds de podcasts automáticamente en segundo plano:",
+                        style = InkTheme.typography.subtitle,
+                        color = colors.inkSecondary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            listOf(BackgroundSyncInterval.OFF, BackgroundSyncInterval.H6),
+                            listOf(BackgroundSyncInterval.H12, BackgroundSyncInterval.H24)
+                        ).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                row.forEach { interval ->
+                                    InkFilterChip(
+                                        label = interval.label,
+                                        selected = prefs.backgroundSyncInterval == interval,
+                                        onClick = { onSetBackgroundSyncInterval(interval) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("sync_interval_${interval.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Independent Per-Format Audio Profiles
+            item { InkSectionHeader(title = "Perfiles de audio independientes") }
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    InkCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "PODCASTS",
+                                style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold)
+                            )
+                            InkBadge(text = formatSpeedLabel(prefs.podcastSpeed), inverted = true)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(1.0f, 1.25f, 1.5f, 1.75f).forEach { sp ->
+                                InkFilterChip(
+                                    label = formatSpeedLabel(sp),
+                                    selected = kotlin.math.abs(prefs.podcastSpeed - sp) < 0.03f,
+                                    onClick = { onSetFormatSpeed(MediaFormat.PODCAST, sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            InkFilterChip(
+                                label = "Recortar silencios",
+                                selected = prefs.podcastSkipSilence,
+                                onClick = { onSetFormatSkipSilence(MediaFormat.PODCAST, !prefs.podcastSkipSilence) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            InkFilterChip(
+                                label = "Refuerzo voz",
+                                selected = prefs.podcastVoiceBoost,
+                                onClick = { onSetFormatVoiceBoost(MediaFormat.PODCAST, !prefs.podcastVoiceBoost) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    InkCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "AUDIOLIBROS",
+                                style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold)
+                            )
+                            InkBadge(text = formatSpeedLabel(prefs.audiobookSpeed), inverted = true)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0.9f, 1.0f, 1.15f, 1.3f).forEach { sp ->
+                                InkFilterChip(
+                                    label = formatSpeedLabel(sp),
+                                    selected = kotlin.math.abs(prefs.audiobookSpeed - sp) < 0.03f,
+                                    onClick = { onSetFormatSpeed(MediaFormat.AUDIOBOOK, sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            InkFilterChip(
+                                label = "Recortar silencios",
+                                selected = prefs.audiobookSkipSilence,
+                                onClick = { onSetFormatSkipSilence(MediaFormat.AUDIOBOOK, !prefs.audiobookSkipSilence) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            InkFilterChip(
+                                label = "Refuerzo voz",
+                                selected = prefs.audiobookVoiceBoost,
+                                onClick = { onSetFormatVoiceBoost(MediaFormat.AUDIOBOOK, !prefs.audiobookVoiceBoost) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Configurable Quick Gestures
+            item { InkSectionHeader(title = "Gestos configurables") }
+            item {
+                InkSwitchRow(
+                    title = "Deslizar abajo en reproductor",
+                    subtitle = "Arrastra hacia abajo en la portada o cabecera para minimizar",
+                    checked = prefs.swipeDownToMinimizePlayer,
+                    onCheckedChange = onSetSwipeDownPlayer,
+                    modifier = Modifier.testTag("settings_swipe_down_player")
+                )
+                InkSwitchRow(
+                    title = "Gestos en mini-reproductor",
+                    subtitle = "Deslizar izquierda: avanzar • Deslizar derecha: pausar",
+                    checked = prefs.miniPlayerHorizontalSwipe,
+                    onCheckedChange = onSetMiniPlayerSwipe,
+                    modifier = Modifier.testTag("settings_mini_player_swipe")
+                )
+                Column(
+                    modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Bandeja de podcasts: deslizar a la derecha",
+                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            listOf(InboxSwipeAction.QUEUE, InboxSwipeAction.DOWNLOAD),
+                            listOf(InboxSwipeAction.ARCHIVE, InboxSwipeAction.NONE)
+                        ).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                row.forEach { action ->
+                                    InkFilterChip(
+                                        label = action.label,
+                                        selected = prefs.inboxSwipeRightAction == action,
+                                        onClick = { onSetInboxSwipeRight(action) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("swipe_right_${action.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Bandeja de podcasts: deslizar a la izquierda",
+                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            listOf(InboxSwipeAction.ARCHIVE, InboxSwipeAction.QUEUE),
+                            listOf(InboxSwipeAction.DOWNLOAD, InboxSwipeAction.NONE)
+                        ).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                row.forEach { action ->
+                                    InkFilterChip(
+                                        label = action.label,
+                                        selected = prefs.inboxSwipeLeftAction == action,
+                                        onClick = { onSetInboxSwipeLeft(action) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("swipe_left_${action.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // OPML & Manual Local JSON Backup

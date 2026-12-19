@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -75,6 +76,7 @@ import com.example.designsystem.InkDialog
 import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkPageHeader
+import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkTheme
 import com.example.ui.components.InkBottomNavigationBar
 import com.example.ui.components.InkMiniPlayer
@@ -199,13 +201,16 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     val spainRadios by vm.spainRadios.collectAsStateWithLifecycle()
     val radioDiscovery by vm.radioDiscovery.collectAsStateWithLifecycle()
     val podcastDiscovery by vm.podcastDiscovery.collectAsStateWithLifecycle()
+    val selectedPodcastDirectory by vm.selectedPodcastDirectory.collectAsStateWithLifecycle()
     val libriVoxDiscovery by vm.libriVoxDiscovery.collectAsStateWithLifecycle()
+    val selectedAudiobookCatalog by vm.selectedAudiobookCatalog.collectAsStateWithLifecycle()
     val searchState by vm.searchState.collectAsStateWithLifecycle()
     val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
     val opmlCandidates by vm.opmlImportCandidates.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
 
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var showAddPodcastRssDialog by rememberSaveable { mutableStateOf(false) }
 
     // Auto-dismiss editorial status banner
     LaunchedEffect(statusBanner) {
@@ -318,6 +323,15 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                         null -> "DOCListen"
                                     },
                                     trailing = {
+                                        if (activeRootTab == RootTab.PODCASTS) {
+                                            InkIconButton(
+                                                icon = Icons.Rounded.Add,
+                                                contentDescription = "Añadir podcast por URL RSS",
+                                                bordered = false,
+                                                onClick = { showAddPodcastRssDialog = true },
+                                                modifier = Modifier.testTag("top_add_rss_btn")
+                                            )
+                                        }
                                         InkIconButton(
                                             icon = Icons.Rounded.Search,
                                             contentDescription = "Búsqueda unificada",
@@ -358,9 +372,11 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                 if (showMini) {
                                     InkMiniPlayer(
                                         state = playbackState,
+                                        horizontalSwipeEnabled = prefs.miniPlayerHorizontalSwipe,
                                         onExpand = { showNowPlaying = true },
                                         onTogglePlayPause = { vm.engine.togglePlayPause() },
-                                        onFastForward = { vm.engine.fastForward() }
+                                        onFastForward = { vm.engine.fastForward() },
+                                        onSwipePause = { vm.engine.pause() }
                                     )
                                 }
                                 if (showBottomNav) {
@@ -410,6 +426,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
 
                             composable(RootTab.RADIO.route) {
                                 RadioScreen(
+                                    defaultSection = prefs.defaultRadioSection,
                                     spainState = spainRadios,
                                     discoveryState = radioDiscovery,
                                     favorites = favoriteRadios,
@@ -428,13 +445,17 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
 
                             composable(RootTab.PODCASTS.route) {
                                 PodcastsScreen(
+                                    defaultSection = prefs.defaultPodcastSection,
+                                    selectedDirectory = selectedPodcastDirectory,
+                                    inboxSwipeRightAction = prefs.inboxSwipeRightAction,
+                                    inboxSwipeLeftAction = prefs.inboxSwipeLeftAction,
                                     subscriptions = subscribedPodcasts,
                                     inboxEpisodes = inboxEpisodes,
                                     downloadedEpisodes = downloadedEpisodes,
                                     discoveryState = podcastDiscovery,
                                     activeMediaId = playbackState.currentItem?.mediaId,
                                     isBusy = isBusy,
-                                    onSearchPodcasts = { vm.searchPodcasts(it) },
+                                    onSearchPodcasts = { query, dir -> vm.searchPodcasts(query, dir) },
                                     onSubscribeRss = { vm.subscribePodcast(it) },
                                     onRefreshAll = { vm.refreshAllPodcasts() },
                                     onOpenPodcastDetail = openPodcastDetail,
@@ -442,19 +463,19 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onEnqueueEpisode = { ep, next -> vm.enqueueEpisode(ep, next) },
                                     onDownloadEpisode = { vm.downloadEpisode(it) },
                                     onDeleteDownload = { vm.deleteEpisodeDownload(it) },
-                                    onArchiveInbox = { vm.archiveInboxEpisode(it) },
-                                    onTriggerOpmlImport = { opmlImportLauncher.launch(arrayOf("*/*")) }
+                                    onArchiveInbox = { vm.archiveInboxEpisode(it) }
                                 )
                             }
 
                             composable(RootTab.AUDIOBOOKS.route) {
                                 AudiobooksScreen(
                                     shelfBooks = audiobooks,
+                                    selectedCatalog = selectedAudiobookCatalog,
                                     libriVoxState = libriVoxDiscovery,
                                     onOpenBookDetail = openAudiobookDetail,
                                     onPickLocalFolder = { folderPickerLauncher.launch(null) },
                                     onPickLocalFile = { singleAudioPickerLauncher.launch(arrayOf("audio/*")) },
-                                    onSearchLibriVox = { vm.loadLibriVoxCatalog(it) },
+                                    onSearchLibriVox = { query, cat -> vm.loadLibriVoxCatalog(query, cat) },
                                     onImportLibriVoxBook = { preview ->
                                         vm.importLibriVoxBook(preview) { bookId ->
                                             openAudiobookDetail(bookId)
@@ -549,12 +570,26 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onSetThemeMode = { vm.setThemeMode(it) },
                                     onSetShapeStyle = { vm.setShapeStyle(it) },
                                     onSetFontChoice = { vm.setFontChoice(it) },
+                                    onSetDefaultRadioSection = { vm.setDefaultRadioSection(it) },
+                                    onSetDefaultPodcastSection = { vm.setDefaultPodcastSection(it) },
                                     onSetRewindSeconds = { vm.setRewindSeconds(it) },
                                     onSetForwardSeconds = { vm.setForwardSeconds(it) },
                                     onSetSmartRewind = { vm.setSmartRewind(it) },
-                                    onSetWifiOnly = { vm.setWifiOnlyDownloads(it) },
+                                    onSetAutoNextAudiobook = { vm.setAutoPlayNextAudiobookChapter(it) },
+                                    onSetAutoNextPodcast = { vm.setAutoPlayNextPodcastEpisode(it) },
+                                    onSetWifiOnly = { vm.setWifiOnlyDownloads(it, context) },
                                     onSetAutoDelete = { vm.setAutoDeletePlayed(it) },
                                     onSetShakeSleep = { vm.setShakeToResetSleep(it) },
+                                    onSetSleepTactileWarning = { vm.setSleepTimerTactileWarning(it) },
+                                    onSetBackgroundSyncInterval = { vm.setBackgroundSyncInterval(it, context) },
+                                    onSetAutoDownloadNextChapter = { vm.setAutoDownloadNextAudiobookChapter(it) },
+                                    onSetSwipeDownPlayer = { vm.setSwipeDownToMinimizePlayer(it) },
+                                    onSetMiniPlayerSwipe = { vm.setMiniPlayerHorizontalSwipe(it) },
+                                    onSetInboxSwipeRight = { vm.setInboxSwipeRightAction(it) },
+                                    onSetInboxSwipeLeft = { vm.setInboxSwipeLeftAction(it) },
+                                    onSetFormatSpeed = { format, sp -> vm.setSpeedForFormat(format, sp) },
+                                    onSetFormatSkipSilence = { format, en -> vm.setSkipSilenceForFormat(format, en) },
+                                    onSetFormatVoiceBoost = { format, en -> vm.setVoiceBoostForFormat(format, en) },
                                     onImportOpml = { opmlImportLauncher.launch(arrayOf("*/*")) },
                                     onExportOpml = { opmlExportLauncher.launch("doclisten_podcasts.opml") },
                                     onExportJsonBackup = { jsonBackupExportLauncher.launch("doclisten_backup.json") },
@@ -591,6 +626,10 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 isCurrentEpisodeDownloaded = isEpisodeDownloaded,
                 isCurrentRadioFavorite = isRadioFav,
                 onClose = { showNowPlaying = false },
+                onOpenPodcastSubscription = { feedUrl ->
+                    showNowPlaying = false
+                    openPodcastDetail(feedUrl)
+                },
                 onTogglePlayPause = { vm.engine.togglePlayPause() },
                 onPrevious = { vm.engine.previousTrackOrChapter() },
                 onNext = { vm.engine.nextTrackOrChapter() },
@@ -604,13 +643,15 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 onSetSkipSilence = { vm.engine.setSkipSilence(it) },
                 onSetVoiceBoost = { vm.engine.setVoiceBoost(it) },
                 onStartSleepMinutes = { vm.engine.sleepTimer.startMinutes(it) },
-                onStartSleepEndOfItem = { vm.engine.sleepTimer.startEndOfItem() },
+                onStartSleepEndOfItem = { count -> vm.engine.sleepTimer.startEndOfItem(count) },
                 onExtendSleep = { vm.engine.sleepTimer.extendMinutes(10) },
                 onCancelSleep = { vm.engine.sleepTimer.cancel() },
                 onSelectChapter = { vm.engine.selectChapter(it) },
                 onAddBookmark = { label, note -> vm.addCurrentBookmark(label, note) },
                 onDeleteBookmark = { vm.deleteBookmark(it) },
-                onPlayQueueItem = { vm.playQueueItem(it) }
+                onPlayQueueItem = { vm.playQueueItem(it) },
+                onCancelAutoNext = { vm.engine.cancelAutoNext() },
+                onPlayAutoNextNow = { vm.engine.playPendingAutoNextNow() }
             )
         }
 
@@ -680,6 +721,32 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                         }
                     }
                 }
+            }
+        }
+
+        // Top-bar '+' Dialog to subscribe by RSS URL
+        if (showAddPodcastRssDialog) {
+            var rssUrl by remember { mutableStateOf("") }
+            InkDialog(
+                title = "Suscribir por URL RSS",
+                onDismissRequest = { showAddPodcastRssDialog = false },
+                dismissText = "Cancelar",
+                confirmText = "Suscribir",
+                onConfirm = {
+                    vm.subscribePodcast(rssUrl)
+                    showAddPodcastRssDialog = false
+                }
+            ) {
+                Text(
+                    text = "Pega cualquier enlace RSS 2.0, Atom o compatible con Podcasting 2.0 (capítulos y transcripciones).",
+                    style = InkTheme.typography.subtitle
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                InkSearchBar(
+                    query = rssUrl,
+                    onQueryChange = { rssUrl = it },
+                    placeholder = "https://ejemplo.com/feed.xml"
+                )
             }
         }
     }

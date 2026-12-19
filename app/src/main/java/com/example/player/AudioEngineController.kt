@@ -17,6 +17,7 @@ import com.example.data.local.AudiobookChapterEntity
 import com.example.data.local.AudiobookEntity
 import com.example.data.local.EpisodeEntity
 import com.example.data.local.PreferencesRepository
+import com.example.data.model.AudiobookSource
 import com.example.data.model.ChapterItem
 import com.example.data.model.MediaFormat
 import com.example.data.model.PlayableAudio
@@ -52,7 +53,9 @@ data class PlaybackUiState(
     val currentChapterIndex: Int = 0,
     val transcriptCues: List<TranscriptCue> = emptyList(),
     val isLoadingTranscript: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val pendingAutoNextCountdownSec: Int? = null,
+    val pendingAutoNextTitle: String? = null
 ) {
     val activeChapter: ChapterItem?
         get() {
@@ -78,6 +81,8 @@ class AudioEngineController(
     private var controller: MediaController? = null
     private var pendingPlayAction: (() -> Unit)? = null
     private var positionTickerJob: Job? = null
+    private var autoNextJob: Job? = null
+    private var pendingAutoNextExecutor: (() -> Unit)? = null
     private var lastPausedAtMs: Long = 0L
     private var secondsAccumulator: Int = 0
     private var currentPrefs: UserPreferences = UserPreferences()
@@ -95,6 +100,7 @@ class AudioEngineController(
             prefsRepo.preferencesFlow.collect { prefs ->
                 currentPrefs = prefs
                 sleepTimer.setShakeEnabled(prefs.shakeToResetSleepTimer)
+                sleepTimer.setTactileWarningEnabled(prefs.sleepTimerTactileWarning)
             }
         }
         connectToService()
@@ -221,14 +227,50 @@ class AudioEngineController(
             preferredSpeed = book.preferredSpeed
         )
         startPlayable(playable, chapterIndex = idx)
+        // Prefetch next online audiobook chapter automatically in background on Wi-Fi
+        if (currentPrefs.autoDownloadNextAudiobookChapter && book.sourceType != AudiobookSource.LOCAL_SAF.name) {
+            val nextChapter = currentAudiobookChapters.getOrNull(idx + 1)
+            if (nextChapter != null && nextChapter.downloadStatus == "NONE") {
+                scope.launch {
+                    repository.enqueueAudiobookChapterDownload(nextChapter, wifiOnly = currentPrefs.wifiOnlyDownloads)
+                }
+            }
+        }
     }
 
     fun playPlayable(item: PlayableAudio) {
         currentAudiobookChapters = emptyList()
         startPlayable(item, chapterIndex = 0)
+        if (item.format == MediaFormat.PODCAST) {
+            scope.launch {
+                if (item.chapters.isEmpty() && !item.chaptersUrl.isNullOrBlank()) {
+                    val fetched = repository.fetchChaptersForEpisode(
+                        EpisodeEntity(
+                            guid = item.mediaId,
+                            podcastFeedUrl = item.parentId,
+                            podcastTitle = item.subtitle,
+                            title = item.title,
+                            audioUrl = item.streamUrl,
+                            chaptersUrl = item.chaptersUrl
+                        )
+                    )
+                    if (fetched.isNotEmpty() && _playbackState.value.currentItem?.mediaId == item.mediaId) {
+                        _playbackState.update { it.copy(chapters = fetched) }
+                    }
+                }
+                if (!item.transcriptUrl.isNullOrBlank()) {
+                    _playbackState.update { it.copy(isLoadingTranscript = true) }
+                    val cues = repository.fetchTranscript(item.transcriptUrl)
+                    if (_playbackState.value.currentItem?.mediaId == item.mediaId) {
+                        _playbackState.update { it.copy(transcriptCues = cues, isLoadingTranscript = false) }
+                    }
+                }
+            }
+        }
     }
 
     private fun startPlayable(item: PlayableAudio, chapterIndex: Int) {
+        cancelAutoNext()
         val action: () -> Unit = action@{
             val mc = controller
             if (mc != null) {
@@ -261,9 +303,22 @@ class AudioEngineController(
                     .build()
 
                 val isRadio = item.format == MediaFormat.RADIO
-                val targetSpeed = if (isRadio) 1.0f else (item.preferredSpeed ?: currentPrefs.defaultSpeed)
-                val targetSkipSilence = if (isRadio) false else currentPrefs.skipSilence
-                val targetVoiceBoost = currentPrefs.voiceBoost
+                val profileSpeed = when (item.format) {
+                    MediaFormat.RADIO -> 1.0f
+                    MediaFormat.PODCAST -> currentPrefs.podcastSpeed
+                    MediaFormat.AUDIOBOOK -> currentPrefs.audiobookSpeed
+                }
+                val targetSpeed = if (isRadio) 1.0f else (item.preferredSpeed ?: profileSpeed)
+                val targetSkipSilence = when (item.format) {
+                    MediaFormat.RADIO -> false
+                    MediaFormat.PODCAST -> currentPrefs.podcastSkipSilence
+                    MediaFormat.AUDIOBOOK -> currentPrefs.audiobookSkipSilence
+                }
+                val targetVoiceBoost = when (item.format) {
+                    MediaFormat.RADIO -> currentPrefs.radioVoiceBoost
+                    MediaFormat.PODCAST -> currentPrefs.podcastVoiceBoost
+                    MediaFormat.AUDIOBOOK -> currentPrefs.audiobookVoiceBoost
+                }
 
                 val startPosMs = if (isRadio) {
                     0L
@@ -306,6 +361,7 @@ class AudioEngineController(
     }
 
     fun togglePlayPause() {
+        cancelAutoNext()
         val mc = controller ?: return
         val item = _playbackState.value.currentItem ?: return
         if (mc.isPlaying) {
@@ -325,10 +381,12 @@ class AudioEngineController(
     }
 
     fun pause() {
+        cancelAutoNext()
         controller?.pause()
     }
 
     fun seekTo(positionMs: Long) {
+        cancelAutoNext()
         val mc = controller ?: return
         val clamped = positionMs.coerceAtLeast(0L)
         mc.seekTo(clamped)
@@ -364,25 +422,27 @@ class AudioEngineController(
     }
 
     fun setSpeed(speed: Float) {
-        val item = _playbackState.value.currentItem
-        if (item?.format == MediaFormat.RADIO) return
+        val item = _playbackState.value.currentItem ?: return
+        if (item.format == MediaFormat.RADIO) return
         val clamped = (Math.round(speed * 20f) / 20f).coerceIn(0.5f, 3.0f)
         controller?.playbackParameters = PlaybackParameters(clamped)
         _playbackState.update { it.copy(speed = clamped) }
-        scope.launch { prefsRepo.setDefaultSpeed(clamped) }
+        scope.launch { prefsRepo.setSpeedForFormat(item.format, clamped) }
     }
 
     fun setSkipSilence(enabled: Boolean) {
-        if (_playbackState.value.currentItem?.format == MediaFormat.RADIO) return
+        val item = _playbackState.value.currentItem ?: return
+        if (item.format == MediaFormat.RADIO) return
         sendAudioEffectCommand(DOCListenPlaybackService.CMD_SET_SKIP_SILENCE, enabled)
         _playbackState.update { it.copy(skipSilence = enabled) }
-        scope.launch { prefsRepo.setSkipSilence(enabled) }
+        scope.launch { prefsRepo.setSkipSilenceForFormat(item.format, enabled) }
     }
 
     fun setVoiceBoost(enabled: Boolean) {
+        val item = _playbackState.value.currentItem ?: return
         sendAudioEffectCommand(DOCListenPlaybackService.CMD_SET_VOICE_BOOST, enabled)
         _playbackState.update { it.copy(voiceBoost = enabled) }
-        scope.launch { prefsRepo.setVoiceBoost(enabled) }
+        scope.launch { prefsRepo.setVoiceBoostForFormat(item.format, enabled) }
     }
 
     fun previousTrackOrChapter() {
@@ -464,6 +524,46 @@ class AudioEngineController(
         mc.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
     }
 
+    fun cancelAutoNext() {
+        autoNextJob?.cancel()
+        autoNextJob = null
+        pendingAutoNextExecutor = null
+        _playbackState.update {
+            if (it.pendingAutoNextCountdownSec != null || it.pendingAutoNextTitle != null) {
+                it.copy(pendingAutoNextCountdownSec = null, pendingAutoNextTitle = null)
+            } else {
+                it
+            }
+        }
+    }
+
+    fun playPendingAutoNextNow() {
+        val executor = pendingAutoNextExecutor ?: return
+        cancelAutoNext()
+        executor()
+    }
+
+    private fun scheduleAutoNextAfterSilence(nextTitle: String, onTrigger: () -> Unit) {
+        cancelAutoNext()
+        pendingAutoNextExecutor = onTrigger
+        autoNextJob = scope.launch {
+            for (sec in 3 downTo 1) {
+                _playbackState.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        pendingAutoNextCountdownSec = sec,
+                        pendingAutoNextTitle = nextTitle
+                    )
+                }
+                delay(1000L)
+            }
+            val exec = pendingAutoNextExecutor
+            cancelAutoNext()
+            exec?.invoke()
+        }
+    }
+
     private fun handlePlaybackEnded() {
         val state = _playbackState.value
         val item = state.currentItem ?: return
@@ -472,16 +572,36 @@ class AudioEngineController(
         scope.launch {
             if (item.format == MediaFormat.PODCAST) {
                 repository.markEpisodePlayed(item.mediaId, played = true, autoDeleteFile = currentPrefs.autoDeletePlayed)
-                val next = repository.popNextInQueue(item.mediaId)
-                if (next != null) {
-                    playPlayable(next)
+                if (!currentPrefs.autoPlayNextPodcastEpisode) return@launch
+
+                val queuedNext = repository.peekNextInQueue(item.mediaId)
+                if (queuedNext != null) {
+                    scheduleAutoNextAfterSilence(queuedNext.title) {
+                        scope.launch {
+                            val popped = repository.popNextInQueue(item.mediaId) ?: queuedNext
+                            playPlayable(popped)
+                        }
+                    }
+                } else {
+                    val nextInFeed = repository.findNextEpisodeInPodcast(item.parentId, item.mediaId)
+                    if (nextInFeed != null) {
+                        scheduleAutoNextAfterSilence(nextInFeed.title) {
+                            playPlayable(nextInFeed)
+                        }
+                    }
                 }
             } else if (item.format == MediaFormat.AUDIOBOOK && currentAudiobookChapters.isNotEmpty()) {
+                if (!currentPrefs.autoPlayNextAudiobookChapter) return@launch
                 val nextIndex = state.currentChapterIndex + 1
                 if (nextIndex in currentAudiobookChapters.indices) {
-                    val book = repository.observeAudiobook(item.parentId).first()
-                    if (book != null) {
-                        playAudiobook(book, currentAudiobookChapters, startChapterIndex = nextIndex)
+                    val nextChapter = currentAudiobookChapters[nextIndex]
+                    scheduleAutoNextAfterSilence(nextChapter.title) {
+                        scope.launch {
+                            val book = repository.observeAudiobook(item.parentId).first()
+                            if (book != null) {
+                                playAudiobook(book, currentAudiobookChapters, startChapterIndex = nextIndex)
+                            }
+                        }
                     }
                 }
             }

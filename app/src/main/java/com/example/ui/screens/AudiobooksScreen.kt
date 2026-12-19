@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -33,12 +35,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AudiobookEntity
+import com.example.data.model.AudiobookCatalogSource
 import com.example.data.model.AudiobookSource
 import com.example.data.model.LibriVoxBookPreview
 import com.example.designsystem.InkBadge
-import com.example.designsystem.InkCard
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkFilterChip
+import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkOutlinedButton
 import com.example.designsystem.InkSearchBar
@@ -50,17 +53,18 @@ import com.example.ui.viewmodel.AsyncLoadState
 
 private enum class AudiobookTabMode(val label: String) {
     SHELF("Mi Estantería"),
-    LIBRIVOX("Catálogo LibriVox")
+    CATALOGS("Catálogos abiertos")
 }
 
 @Composable
 fun AudiobooksScreen(
     shelfBooks: List<AudiobookEntity>,
+    selectedCatalog: AudiobookCatalogSource,
     libriVoxState: AsyncLoadState<List<LibriVoxBookPreview>>,
     onOpenBookDetail: (String) -> Unit,
     onPickLocalFolder: () -> Unit,
     onPickLocalFile: () -> Unit,
-    onSearchLibriVox: (String) -> Unit,
+    onSearchLibriVox: (String, AudiobookCatalogSource) -> Unit,
     onImportLibriVoxBook: (LibriVoxBookPreview) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -115,64 +119,88 @@ fun AudiobooksScreen(
                 if (shelfBooks.isEmpty()) {
                     InkEmptyState(
                         title = "Tu estantería está vacía",
-                        subtitle = "Importa carpetas locales (M4B, MP3, OGG) con el selector seguro de Android o añade clásicos gratuitos de LibriVox.",
+                        subtitle = "Importa carpetas locales (M4B, MP3, OGG) con el selector seguro de Android o explora audiolibros de dominio público en Internet Archive y LibriVox.",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
-                        actionLabel = "Explorar LibriVox",
-                        onActionClick = { mode = AudiobookTabMode.LIBRIVOX }
+                        actionLabel = "Explorar catálogos",
+                        onActionClick = { mode = AudiobookTabMode.CATALOGS }
                     )
                 } else {
                     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                         item { InkSectionHeader(title = "Mis audiolibros") }
                         items(shelfBooks, key = { it.id }) { book ->
-                            Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
-                                InkCard(onClick = { onOpenBookDetail(book.id) }) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        InkMediaArtwork(
-                                            url = book.artworkUri,
-                                            fallbackIcon = Icons.AutoMirrored.Rounded.MenuBook,
-                                            size = 58.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                InkBadge(
-                                                    text = if (book.sourceType == AudiobookSource.LOCAL_SAF.name) "LOCAL" else "LIBRIVOX",
-                                                    inverted = book.sourceType == AudiobookSource.LOCAL_SAF.name
-                                                )
-                                                InkBadge(
-                                                    text = "CAP ${book.currentChapterIndex + 1}",
-                                                    inverted = false
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = book.title,
-                                                style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
+                            val sourceBadge = when (book.sourceType) {
+                                AudiobookSource.LOCAL_SAF.name -> "LOCAL"
+                                AudiobookSource.INTERNET_ARCHIVE.name -> "ARCHIVE"
+                                else -> "LIBRIVOX"
+                            }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenBookDetail(book.id) }
+                                        .padding(horizontal = spacing.screenHorizontal, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    InkMediaArtwork(
+                                        url = book.artworkUri,
+                                        fallbackIcon = Icons.AutoMirrored.Rounded.MenuBook,
+                                        size = 56.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            InkBadge(
+                                                text = sourceBadge,
+                                                inverted = false
                                             )
-                                            Text(
-                                                text = "${book.author} • ${formatDurationMs(book.totalDurationMs)}",
-                                                style = InkTheme.typography.caption,
-                                                color = colors.inkMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                            InkBadge(
+                                                text = "CAP ${book.currentChapterIndex + 1}",
+                                                inverted = false
                                             )
                                         }
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = book.title,
+                                            style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${book.author} • ${formatDurationMs(book.totalDurationMs)}",
+                                            style = InkTheme.typography.caption,
+                                            color = colors.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
+                                InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
                             }
                         }
                     }
                 }
             }
 
-            AudiobookTabMode.LIBRIVOX -> {
+            AudiobookTabMode.CATALOGS -> {
+                // Open public audiobook catalogs (Archive Español, LibriVox, Archive Libros, Clásicos Audio)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(AudiobookCatalogSource.entries) { catalog ->
+                        InkFilterChip(
+                            label = catalog.label,
+                            selected = selectedCatalog == catalog,
+                            onClick = { onSearchLibriVox(searchQuery, catalog) },
+                            modifier = Modifier.testTag("audiobook_catalog_${catalog.name.lowercase()}")
+                        )
+                    }
+                }
                 InkSearchBar(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
-                    placeholder = "Buscar título o autor en LibriVox...",
-                    onSearch = { onSearchLibriVox(searchQuery) },
+                    placeholder = "Buscar en ${selectedCatalog.label}...",
+                    onSearch = { onSearchLibriVox(searchQuery, selectedCatalog) },
                     modifier = Modifier
                         .padding(horizontal = spacing.screenHorizontal, vertical = 6.dp)
                         .testTag("librivox_search_bar")
@@ -186,68 +214,93 @@ fun AudiobooksScreen(
                     }
                     is AsyncLoadState.Error -> {
                         InkEmptyState(
-                            title = "Error al conectar con LibriVox",
+                            title = "Error al conectar con ${selectedCatalog.label}",
                             subtitle = libriVoxState.message,
                             icon = Icons.AutoMirrored.Rounded.MenuBook,
                             actionLabel = "Reintentar",
-                            onActionClick = { onSearchLibriVox(searchQuery) }
+                            onActionClick = { onSearchLibriVox(searchQuery, selectedCatalog) }
                         )
                     }
                     is AsyncLoadState.Success -> {
                         if (libriVoxState.data.isEmpty()) {
                             InkEmptyState(
-                                title = "Sin resultados en LibriVox",
-                                subtitle = "Prueba buscando en inglés o español (p. ej. Quijote, Poe, Austen, Verne).",
+                                title = "Sin resultados en ${selectedCatalog.label}",
+                                subtitle = "Prueba buscando autores clásicos (p. ej. Quijote, Verne, Poe, Borges, Austen).",
                                 icon = Icons.AutoMirrored.Rounded.MenuBook
                             )
                         } else {
                             LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                                item { InkSectionHeader(title = "Dominio público LibriVox") }
+                                item { InkSectionHeader(title = "Dominio público • ${selectedCatalog.label}") }
                                 items(libriVoxState.data, key = { it.id }) { item ->
                                     val alreadyAdded = item.id in importedIds
-                                    Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
-                                        InkCard(
-                                            emphasized = alreadyAdded,
-                                            onClick = {
-                                                if (alreadyAdded) onOpenBookDetail(item.id)
-                                                else onImportLibriVoxBook(item)
-                                            }
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        if (item.language.isNotBlank()) {
-                                                            InkBadge(text = item.language, inverted = false)
-                                                        }
-                                                        if (item.totalTime.isNotBlank()) {
-                                                            InkBadge(text = item.totalTime, inverted = false)
-                                                        }
-                                                    }
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                    Text(
-                                                        text = item.title,
-                                                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "${item.author} • ${item.numSections} capítulos",
-                                                        style = InkTheme.typography.caption,
-                                                        color = colors.inkMuted,
-                                                        maxLines = 1
-                                                    )
+                                    val sourceTag = if (item.source == AudiobookSource.INTERNET_ARCHIVE) "ARCHIVE" else "LIBRIVOX"
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    if (alreadyAdded) onOpenBookDetail(item.id)
+                                                    else onImportLibriVoxBook(item)
                                                 }
-                                                InkIconButton(
-                                                    icon = if (alreadyAdded) Icons.Rounded.Check else Icons.Rounded.Add,
-                                                    contentDescription = if (alreadyAdded) "Abrir libro" else "Añadir a estantería",
-                                                    inverted = alreadyAdded,
-                                                    onClick = {
-                                                        if (alreadyAdded) onOpenBookDetail(item.id)
-                                                        else onImportLibriVoxBook(item)
+                                                .padding(
+                                                    start = spacing.screenHorizontal,
+                                                    end = spacing.screenHorizontal - 8.dp,
+                                                    top = 11.dp,
+                                                    bottom = 11.dp
+                                                ),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            InkMediaArtwork(
+                                                url = item.artworkUrl,
+                                                fallbackIcon = Icons.AutoMirrored.Rounded.MenuBook,
+                                                size = 54.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    InkBadge(text = sourceTag, inverted = false)
+                                                    if (item.language.isNotBlank()) {
+                                                        InkBadge(text = item.language, inverted = false)
                                                     }
+                                                    if (item.totalTime.isNotBlank()) {
+                                                        InkBadge(text = item.totalTime, inverted = false)
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = item.title,
+                                                    style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val metaLine = buildString {
+                                                    append(item.author)
+                                                    if (item.numSections > 0) {
+                                                        append(" • ${item.numSections} capítulos")
+                                                    } else if (item.source == AudiobookSource.INTERNET_ARCHIVE) {
+                                                        append(" • Dominio público")
+                                                    }
+                                                }
+                                                Text(
+                                                    text = metaLine,
+                                                    style = InkTheme.typography.caption,
+                                                    color = colors.inkMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            InkIconButton(
+                                                icon = if (alreadyAdded) Icons.Rounded.Check else Icons.Rounded.Add,
+                                                contentDescription = if (alreadyAdded) "Abrir libro" else "Añadir a estantería",
+                                                inverted = alreadyAdded,
+                                                bordered = !alreadyAdded,
+                                                onClick = {
+                                                    if (alreadyAdded) onOpenBookDetail(item.id)
+                                                    else onImportLibriVoxBook(item)
+                                                }
+                                            )
                                         }
+                                        InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
                                     }
                                 }
                             }

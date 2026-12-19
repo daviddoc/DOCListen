@@ -1,8 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Forward30
@@ -30,13 +33,20 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,24 +102,28 @@ fun InkMediaArtwork(
     fallbackIcon: ImageVector,
     size: Dp = 54.dp,
     monochromeFilter: Boolean = false,
+    inverted: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = InkTheme.colors
     val shape = InkTheme.shapes.control(roundedRadius = 8.dp, pillRadius = 16.dp)
     val grayscale = ColorMatrix().apply { setToSaturation(0f) }
+    val bg = if (inverted) colors.ink else colors.paper
+    val border = if (inverted) colors.paper.copy(alpha = 0.65f) else colors.borderStrong
+    val tint = if (inverted) colors.paper else colors.inkMuted
 
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(colors.paper, shape)
-            .border(InkTheme.spacing.strokeDefault, colors.borderStrong, shape),
+            .background(bg, shape)
+            .border(InkTheme.spacing.strokeDefault, border, shape),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = fallbackIcon,
             contentDescription = null,
-            tint = colors.inkMuted,
+            tint = tint,
             modifier = Modifier.size(size * 0.48f)
         )
         if (!url.isNullOrBlank()) {
@@ -133,44 +147,55 @@ fun InkMediaArtwork(
 fun InkProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
-    height: Dp = 4.dp
+    height: Dp = 4.dp,
+    inverted: Boolean = false
 ) {
     val clamped = progress.coerceIn(0f, 1f)
     val colors = InkTheme.colors
     val shape = InkTheme.shapes.badge(roundedRadius = 2.dp)
+    val trackColor = if (inverted) colors.paper.copy(alpha = 0.25f) else colors.hairline
+    val fillColor = if (inverted) colors.paper else colors.ink
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
             .clip(shape)
-            .background(colors.hairline, shape)
+            .background(trackColor, shape)
     ) {
         if (clamped > 0f) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(clamped)
                     .fillMaxHeight()
-                    .background(colors.ink, shape)
+                    .background(fillColor, shape)
             )
         }
     }
 }
 
 /**
- * Persistent Ink Mini-Player anchored cleanly above the bottom navigation bar.
+ * High-contrast INVERTED Ink Mini-Player Dock anchored cleanly above the bottom navigation bar.
+ * Visually unmistakable from the flat hairline-divided lists behind it.
  */
 @Composable
 fun InkMiniPlayer(
     state: PlaybackUiState,
+    horizontalSwipeEnabled: Boolean = true,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onFastForward: () -> Unit,
+    onSwipePause: () -> Unit = onTogglePlayPause,
     modifier: Modifier = Modifier
 ) {
     val item = state.currentItem ?: return
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    val shape = InkTheme.shapes.container(roundedRadius = 10.dp, pillRadius = 18.dp)
+    val shape = InkTheme.shapes.container(roundedRadius = 14.dp, pillRadius = 22.dp)
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 68.dp.toPx() }
+    var rawDragX by remember(item.mediaId) { mutableFloatStateOf(0f) }
+    val animatedOffsetX by animateFloatAsState(targetValue = rawDragX, label = "mini_player_drag")
+
     val progress = if (item.format == MediaFormat.RADIO) {
         1f
     } else if (state.durationMs > 0L) {
@@ -185,26 +210,54 @@ fun InkMiniPlayer(
         MediaFormat.AUDIOBOOK -> Icons.AutoMirrored.Rounded.MenuBook
     }
 
+    val swipeMod = if (horizontalSwipeEnabled) {
+        Modifier.pointerInput(item.mediaId, item.format) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    when {
+                        rawDragX < -swipeThresholdPx -> onFastForward()
+                        rawDragX > swipeThresholdPx -> onSwipePause()
+                    }
+                    rawDragX = 0f
+                },
+                onDragCancel = { rawDragX = 0f },
+                onHorizontalDrag = { _, dragAmount ->
+                    rawDragX = (rawDragX + dragAmount).coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = spacing.md, vertical = 6.dp)
+            .graphicsLayer { translationX = animatedOffsetX }
             .clip(shape)
-            .background(colors.paper, shape)
-            .border(spacing.strokeStrong, colors.borderStrong, shape)
+            .background(colors.ink, shape)
+            .then(swipeMod)
             .clickable(onClick = onExpand)
             .testTag("mini_player_bar")
     ) {
+        // Inverted progress bar along the top edge of the dock
+        InkProgressBar(
+            progress = progress,
+            height = 3.dp,
+            inverted = true
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             InkMediaArtwork(
                 url = item.artworkUrl,
                 fallbackIcon = icon,
-                size = 44.dp
+                size = 44.dp,
+                inverted = true
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -212,14 +265,24 @@ fun InkMiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    InkBadge(
-                        text = if (item.format == MediaFormat.RADIO) "EN VIVO" else item.format.label,
-                        inverted = item.format == MediaFormat.RADIO
-                    )
+                    val tagShape = InkTheme.shapes.badge(roundedRadius = 4.dp)
+                    Box(
+                        modifier = Modifier
+                            .background(colors.paper, tagShape)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = if (item.format == MediaFormat.RADIO) "EN VIVO" else item.format.label,
+                            style = InkTheme.typography.badge,
+                            color = colors.ink,
+                            maxLines = 1
+                        )
+                    }
                     if (state.speed != 1.0f && item.format != MediaFormat.RADIO) {
-                        InkBadge(
+                        Text(
                             text = String.format(Locale.US, "%.2fx", state.speed).replace(".00", ""),
-                            inverted = false
+                            style = InkTheme.typography.badge,
+                            color = colors.paper.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -227,52 +290,73 @@ fun InkMiniPlayer(
                 Text(
                     text = item.title,
                     style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
-                    color = colors.ink,
+                    color = colors.paper,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = state.liveIcyTitle ?: item.subtitle,
                     style = InkTheme.typography.caption,
-                    color = colors.inkMuted,
+                    color = colors.paper.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(6.dp))
             if (state.isBuffering) {
                 Box(
                     modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = colors.ink,
+                        color = colors.paper,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(22.dp)
                     )
                 }
             } else {
-                InkIconButton(
-                    icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Pausar" else "Reproducir",
-                    inverted = true,
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.testTag("mini_player_play_pause")
-                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onTogglePlayPause)
+                        .testTag("mini_player_play_pause"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.paper, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Pausar" else "Reproducir",
+                            tint = colors.ink,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
             if (item.format != MediaFormat.RADIO) {
-                InkIconButton(
-                    icon = Icons.Rounded.Forward30,
-                    contentDescription = "Avanzar",
-                    bordered = false,
-                    onClick = onFastForward,
-                    modifier = Modifier.testTag("mini_player_forward")
-                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onFastForward)
+                        .testTag("mini_player_forward"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forward30,
+                        contentDescription = "Avanzar",
+                        tint = colors.paper,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
         }
-        InkProgressBar(
-            progress = progress,
-            height = 3.dp
-        )
     }
 }
 

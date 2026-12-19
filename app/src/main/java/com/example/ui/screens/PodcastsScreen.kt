@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -19,15 +22,20 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,14 +49,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.EpisodeEntity
 import com.example.data.local.PodcastEntity
+import com.example.data.model.InboxSwipeAction
+import com.example.data.model.PodcastDefaultSection
+import com.example.data.model.PodcastDirectorySource
 import com.example.data.model.PodcastSearchResult
 import com.example.designsystem.InkBadge
-import com.example.designsystem.InkCard
-import com.example.designsystem.InkDialog
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkFilterChip
+import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
-import com.example.designsystem.InkOutlinedButton
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
 import com.example.designsystem.InkTheme
@@ -74,15 +83,20 @@ private val podcastTopicChips = listOf(
     "Filosofía"
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PodcastsScreen(
+    defaultSection: PodcastDefaultSection,
+    selectedDirectory: PodcastDirectorySource,
+    inboxSwipeRightAction: InboxSwipeAction,
+    inboxSwipeLeftAction: InboxSwipeAction,
     subscriptions: List<PodcastEntity>,
     inboxEpisodes: List<EpisodeEntity>,
     downloadedEpisodes: List<EpisodeEntity>,
     discoveryState: AsyncLoadState<List<PodcastSearchResult>>,
     activeMediaId: String?,
     isBusy: Boolean,
-    onSearchPodcasts: (String) -> Unit,
+    onSearchPodcasts: (String, PodcastDirectorySource) -> Unit,
     onSubscribeRss: (String) -> Unit,
     onRefreshAll: () -> Unit,
     onOpenPodcastDetail: (String) -> Unit,
@@ -91,62 +105,51 @@ fun PodcastsScreen(
     onDownloadEpisode: (EpisodeEntity) -> Unit,
     onDeleteDownload: (String) -> Unit,
     onArchiveInbox: (String) -> Unit,
-    onTriggerOpmlImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    var selectedMode by remember(subscriptions.isEmpty()) {
-        mutableStateOf(if (subscriptions.isEmpty()) PodcastTabMode.DISCOVER else PodcastTabMode.INBOX)
+    val initialMode = remember(defaultSection) {
+        when (defaultSection) {
+            PodcastDefaultSection.INBOX -> PodcastTabMode.INBOX
+            PodcastDefaultSection.SUBS -> PodcastTabMode.SUBS
+            PodcastDefaultSection.DOWNLOADS -> PodcastTabMode.DOWNLOADS
+            PodcastDefaultSection.DISCOVER -> PodcastTabMode.DISCOVER
+        }
     }
+    var selectedMode by remember(initialMode) { mutableStateOf(initialMode) }
     var searchQuery by remember { mutableStateOf("") }
-    var showAddRssDialog by remember { mutableStateOf(false) }
 
     val subscribedUrls = remember(subscriptions) { subscriptions.map { it.feedUrl }.toSet() }
 
     Column(modifier = modifier.fillMaxSize().testTag("podcasts_screen")) {
-        // Horizontal sub-tabs + RSS/Refresh actions
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            items(PodcastTabMode.entries) { mode ->
-                val suffix = when (mode) {
-                    PodcastTabMode.INBOX -> if (inboxEpisodes.isNotEmpty()) " (${inboxEpisodes.size})" else ""
-                    PodcastTabMode.SUBS -> if (subscriptions.isNotEmpty()) " (${subscriptions.size})" else ""
-                    PodcastTabMode.DOWNLOADS -> if (downloadedEpisodes.isNotEmpty()) " (${downloadedEpisodes.size})" else ""
-                    PodcastTabMode.DISCOVER -> ""
-                }
-                InkFilterChip(
-                    label = "${mode.label}$suffix",
-                    selected = selectedMode == mode,
-                    onClick = { selectedMode = mode },
-                    modifier = Modifier.testTag("podcast_mode_${mode.name.lowercase()}")
-                )
-            }
-        }
-
-        // Utility Action Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = spacing.screenHorizontal, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = spacing.screenHorizontal, end = spacing.screenHorizontal - 8.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            InkOutlinedButton(
-                text = "RSS URL",
-                icon = Icons.Rounded.Add,
-                onClick = { showAddRssDialog = true },
-                modifier = Modifier.weight(1f).testTag("podcast_add_rss_btn")
-            )
-            InkOutlinedButton(
-                text = "OPML",
-                icon = Icons.Rounded.UploadFile,
-                onClick = onTriggerOpmlImport,
-                modifier = Modifier.weight(1f).testTag("podcast_opml_btn")
-            )
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(PodcastTabMode.entries) { mode ->
+                    val suffix = when (mode) {
+                        PodcastTabMode.INBOX -> if (inboxEpisodes.isNotEmpty()) " (${inboxEpisodes.size})" else ""
+                        PodcastTabMode.SUBS -> if (subscriptions.isNotEmpty()) " (${subscriptions.size})" else ""
+                        PodcastTabMode.DOWNLOADS -> if (downloadedEpisodes.isNotEmpty()) " (${downloadedEpisodes.size})" else ""
+                        PodcastTabMode.DISCOVER -> ""
+                    }
+                    InkFilterChip(
+                        label = "${mode.label}$suffix",
+                        selected = selectedMode == mode,
+                        onClick = { selectedMode = mode },
+                        modifier = Modifier.testTag("podcast_mode_${mode.name.lowercase()}")
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(4.dp))
             InkIconButton(
                 icon = Icons.Rounded.Refresh,
                 contentDescription = "Actualizar todos los feeds",
@@ -176,16 +179,104 @@ fun PodcastsScreen(
                     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                         item { InkSectionHeader(title = "Bandeja estilo AntennaPod") }
                         items(inboxEpisodes, key = { it.guid }) { ep ->
-                            PodcastEpisodeCard(
-                                episode = ep,
-                                isPlayingHere = ep.guid == activeMediaId,
-                                showArchiveButton = true,
-                                onPlay = { onPlayEpisode(ep) },
-                                onEnqueue = { onEnqueueEpisode(ep, false) },
-                                onDownload = { onDownloadEpisode(ep) },
-                                onDeleteDownload = { onDeleteDownload(ep.guid) },
-                                onArchive = { onArchiveInbox(ep.guid) }
-                            )
+                            val swipeEnabled = inboxSwipeRightAction != InboxSwipeAction.NONE ||
+                                inboxSwipeLeftAction != InboxSwipeAction.NONE
+                            if (swipeEnabled) {
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        val action = when (value) {
+                                            SwipeToDismissBoxValue.StartToEnd -> inboxSwipeRightAction
+                                            SwipeToDismissBoxValue.EndToStart -> inboxSwipeLeftAction
+                                            SwipeToDismissBoxValue.Settled -> InboxSwipeAction.NONE
+                                        }
+                                        when (action) {
+                                            InboxSwipeAction.QUEUE -> {
+                                                onEnqueueEpisode(ep, false)
+                                                false
+                                            }
+                                            InboxSwipeAction.DOWNLOAD -> {
+                                                onDownloadEpisode(ep)
+                                                false
+                                            }
+                                            InboxSwipeAction.ARCHIVE -> {
+                                                onArchiveInbox(ep.guid)
+                                                true
+                                            }
+                                            InboxSwipeAction.NONE -> false
+                                        }
+                                    }
+                                )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = inboxSwipeRightAction != InboxSwipeAction.NONE,
+                                    enableDismissFromEndToStart = inboxSwipeLeftAction != InboxSwipeAction.NONE,
+                                    backgroundContent = {
+                                        val dir = dismissState.dismissDirection
+                                        val action = when (dir) {
+                                            SwipeToDismissBoxValue.StartToEnd -> inboxSwipeRightAction
+                                            SwipeToDismissBoxValue.EndToStart -> inboxSwipeLeftAction
+                                            SwipeToDismissBoxValue.Settled -> InboxSwipeAction.NONE
+                                        }
+                                        val align = if (dir == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+                                        val icon = when (action) {
+                                            InboxSwipeAction.QUEUE -> Icons.AutoMirrored.Rounded.PlaylistAdd
+                                            InboxSwipeAction.ARCHIVE -> Icons.Rounded.DoneAll
+                                            InboxSwipeAction.DOWNLOAD -> Icons.Rounded.Download
+                                            InboxSwipeAction.NONE -> Icons.Rounded.DoneAll
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(if (action == InboxSwipeAction.NONE) colors.paper else colors.ink)
+                                                .padding(horizontal = 24.dp),
+                                            contentAlignment = align
+                                        ) {
+                                            if (action != InboxSwipeAction.NONE) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = action.label,
+                                                        tint = colors.paper,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                    Text(
+                                                        text = action.label.uppercase(),
+                                                        style = InkTheme.typography.button.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.paper
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Box(modifier = Modifier.background(colors.paper)) {
+                                        PodcastEpisodeCard(
+                                            episode = ep,
+                                            isPlayingHere = ep.guid == activeMediaId,
+                                            showArchiveButton = true,
+                                            onPlay = { onPlayEpisode(ep) },
+                                            onEnqueue = { onEnqueueEpisode(ep, false) },
+                                            onDownload = { onDownloadEpisode(ep) },
+                                            onDeleteDownload = { onDeleteDownload(ep.guid) },
+                                            onArchive = { onArchiveInbox(ep.guid) }
+                                        )
+                                    }
+                                }
+                            } else {
+                                PodcastEpisodeCard(
+                                    episode = ep,
+                                    isPlayingHere = ep.guid == activeMediaId,
+                                    showArchiveButton = true,
+                                    onPlay = { onPlayEpisode(ep) },
+                                    onEnqueue = { onEnqueueEpisode(ep, false) },
+                                    onDownload = { onDownloadEpisode(ep) },
+                                    onDeleteDownload = { onDeleteDownload(ep.guid) },
+                                    onArchive = { onArchiveInbox(ep.guid) }
+                                )
+                            }
                         }
                     }
                 }
@@ -204,42 +295,50 @@ fun PodcastsScreen(
                     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                         item { InkSectionHeader(title = "Mis suscripciones RSS") }
                         items(subscriptions, key = { it.feedUrl }) { pod ->
-                            Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
-                                InkCard(onClick = { onOpenPodcastDetail(pod.feedUrl) }) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        InkMediaArtwork(
-                                            url = pod.artworkUrl,
-                                            fallbackIcon = Icons.Rounded.Podcasts,
-                                            size = 56.dp
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenPodcastDetail(pod.feedUrl) }
+                                        .padding(horizontal = spacing.screenHorizontal, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    InkMediaArtwork(
+                                        url = pod.artworkUrl,
+                                        fallbackIcon = Icons.Rounded.Podcasts,
+                                        size = 56.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pod.title,
+                                            style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        if (pod.author.isNotBlank()) {
                                             Text(
-                                                text = pod.title,
-                                                style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold),
-                                                maxLines = 2,
+                                                text = pod.author,
+                                                style = InkTheme.typography.caption,
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (pod.author.isNotBlank()) {
-                                                Text(
-                                                    text = pod.author,
-                                                    style = InkTheme.typography.caption,
-                                                    color = colors.inkMuted,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                        }
+                                        if (pod.preferredSpeed != null || pod.autoDownload) {
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 if (pod.preferredSpeed != null) {
                                                     InkBadge(text = "${pod.preferredSpeed}x", inverted = false)
                                                 }
                                                 if (pod.autoDownload) {
-                                                    InkBadge(text = "AUTO-DL", inverted = true)
+                                                    InkBadge(text = "AUTO-DL", inverted = false)
                                                 }
                                             }
                                         }
                                     }
                                 }
+                                InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
                             }
                         }
                     }
@@ -273,11 +372,24 @@ fun PodcastsScreen(
             }
 
             PodcastTabMode.DISCOVER -> {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(PodcastDirectorySource.entries) { dir ->
+                        InkFilterChip(
+                            label = dir.label,
+                            selected = selectedDirectory == dir,
+                            onClick = { onSearchPodcasts(searchQuery, dir) },
+                            modifier = Modifier.testTag("podcast_dir_${dir.name.lowercase()}")
+                        )
+                    }
+                }
                 InkSearchBar(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
-                    placeholder = "Buscar podcast por título o tema...",
-                    onSearch = { onSearchPodcasts(searchQuery) },
+                    placeholder = "Buscar en ${selectedDirectory.label}...",
+                    onSearch = { onSearchPodcasts(searchQuery, selectedDirectory) },
                     modifier = Modifier
                         .padding(horizontal = spacing.screenHorizontal, vertical = 6.dp)
                         .testTag("podcast_search_bar")
@@ -292,7 +404,7 @@ fun PodcastsScreen(
                             selected = searchQuery.equals(topic, ignoreCase = true),
                             onClick = {
                                 searchQuery = topic
-                                onSearchPodcasts(topic)
+                                onSearchPodcasts(topic, selectedDirectory)
                             }
                         )
                     }
@@ -306,46 +418,67 @@ fun PodcastsScreen(
                     }
                     is AsyncLoadState.Error -> {
                         InkEmptyState(
-                            title = "Error al buscar podcasts",
+                            title = "Aviso de ${selectedDirectory.label}",
                             subtitle = discoveryState.message,
                             icon = Icons.Rounded.Podcasts,
                             actionLabel = "Reintentar",
-                            onActionClick = { onSearchPodcasts(searchQuery.ifBlank { "tecnología" }) }
+                            onActionClick = { onSearchPodcasts(searchQuery, selectedDirectory) }
                         )
                     }
                     is AsyncLoadState.Success -> {
-                        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                            item { InkSectionHeader(title = "Directorio abierto RSS") }
-                            items(discoveryState.data, key = { it.feedUrl }) { result ->
-                                val isSub = result.feedUrl in subscribedUrls
-                                Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
-                                    InkCard(
-                                        emphasized = isSub,
-                                        onClick = {
-                                            if (isSub) onOpenPodcastDetail(result.feedUrl)
-                                            else onSubscribeRss(result.feedUrl)
-                                        }
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (discoveryState.data.isEmpty()) {
+                            InkEmptyState(
+                                title = "Sin resultados en ${selectedDirectory.label}",
+                                subtitle = "Prueba con otro tema o cambia de directorio abierto arriba.",
+                                icon = Icons.Rounded.Podcasts
+                            )
+                        } else {
+                            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                                item { InkSectionHeader(title = "Directorio ${selectedDirectory.label}") }
+                                items(discoveryState.data, key = { it.feedUrl }) { result ->
+                                    val isSub = result.feedUrl in subscribedUrls
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    if (isSub) onOpenPodcastDetail(result.feedUrl)
+                                                    else onSubscribeRss(result.feedUrl)
+                                                }
+                                                .padding(
+                                                    start = spacing.screenHorizontal,
+                                                    end = spacing.screenHorizontal - 8.dp,
+                                                    top = 11.dp,
+                                                    bottom = 11.dp
+                                                ),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             InkMediaArtwork(
                                                 url = result.artworkUrl,
                                                 fallbackIcon = Icons.Rounded.Podcasts,
-                                                size = 54.dp
+                                                size = 52.dp
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                if (result.genre.isNotBlank()) {
-                                                    InkBadge(text = result.genre, inverted = false)
-                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    InkBadge(text = result.source.label.uppercase(), inverted = false)
+                                                    if (result.genre.isNotBlank()) {
+                                                        InkBadge(text = result.genre, inverted = false)
+                                                    }
                                                 }
+                                                Spacer(modifier = Modifier.height(3.dp))
                                                 Text(
                                                     text = result.title,
                                                     style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
+                                                val metaText = buildString {
+                                                    append(result.author)
+                                                    if (result.trackCount > 0) append(" • ${result.trackCount} eps")
+                                                }
                                                 Text(
-                                                    text = "${result.author} • ${result.trackCount} eps",
+                                                    text = metaText,
                                                     style = InkTheme.typography.caption,
                                                     color = colors.inkMuted,
                                                     maxLines = 1,
@@ -356,12 +489,14 @@ fun PodcastsScreen(
                                                 icon = if (isSub) Icons.Rounded.Check else Icons.Rounded.Add,
                                                 contentDescription = if (isSub) "Abrir podcast" else "Suscribirse",
                                                 inverted = isSub,
+                                                bordered = !isSub,
                                                 onClick = {
                                                     if (isSub) onOpenPodcastDetail(result.feedUrl)
                                                     else onSubscribeRss(result.feedUrl)
                                                 }
                                             )
                                         }
+                                        InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
                                     }
                                 }
                             }
@@ -369,31 +504,6 @@ fun PodcastsScreen(
                     }
                 }
             }
-        }
-    }
-
-    if (showAddRssDialog) {
-        var rssUrl by remember { mutableStateOf("") }
-        InkDialog(
-            title = "Suscribir por URL RSS",
-            onDismissRequest = { showAddRssDialog = false },
-            dismissText = "Cancelar",
-            confirmText = "Suscribir",
-            onConfirm = {
-                onSubscribeRss(rssUrl)
-                showAddRssDialog = false
-            }
-        ) {
-            Text(
-                text = "Pega cualquier enlace RSS 2.0, Atom o compatible con Podcasting 2.0 (capítulos y transcripciones).",
-                style = InkTheme.typography.subtitle
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            InkSearchBar(
-                query = rssUrl,
-                onQueryChange = { rssUrl = it },
-                placeholder = "https://ejemplo.com/feed.xml"
-            )
         }
     }
 }
@@ -413,40 +523,83 @@ fun PodcastEpisodeCard(
     val colors = InkTheme.colors
     val progress = if (episode.durationMs > 0) (episode.positionMs.toFloat() / episode.durationMs).coerceIn(0f, 1f) else 0f
 
-    Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
-        InkCard(
-            emphasized = isPlayingHere,
-            onClick = onPlay
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onPlay)
+                .padding(
+                    start = if (isPlayingHere) 0.dp else spacing.screenHorizontal,
+                    end = spacing.screenHorizontal - 8.dp,
+                    top = 12.dp,
+                    bottom = 6.dp
+                )
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.Top) {
+                if (isPlayingHere) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(56.dp)
+                            .background(colors.ink)
+                    )
+                    Spacer(modifier = Modifier.width(spacing.screenHorizontal - 4.dp))
+                }
                 InkMediaArtwork(
                     url = episode.artworkUrl,
                     fallbackIcon = Icons.Rounded.Podcasts,
                     size = 48.dp
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (episode.downloadStatus == "COMPLETED") {
-                            InkBadge(text = "OFFLINE", inverted = true)
-                        } else if (episode.downloadStatus == "DOWNLOADING") {
-                            InkBadge(text = "DL ${episode.downloadProgress}%", inverted = false)
+                    val hasTags = isPlayingHere ||
+                        episode.downloadStatus == "COMPLETED" ||
+                        episode.downloadStatus == "DOWNLOADING" ||
+                        !episode.chaptersUrl.isNullOrBlank() ||
+                        !episode.embeddedChaptersJson.isNullOrBlank() ||
+                        !episode.transcriptUrl.isNullOrBlank()
+                    if (hasTags) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isPlayingHere) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = "Reproduciendo",
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "SONANDO",
+                                    style = InkTheme.typography.badge.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink
+                                )
+                            }
+                            if (episode.downloadStatus == "COMPLETED") {
+                                InkBadge(text = "OFFLINE", inverted = false)
+                            } else if (episode.downloadStatus == "DOWNLOADING") {
+                                InkBadge(text = "DL ${episode.downloadProgress}%", inverted = false)
+                            }
+                            if (!episode.chaptersUrl.isNullOrBlank() || !episode.embeddedChaptersJson.isNullOrBlank()) {
+                                InkBadge(text = "CAPÍTULOS", inverted = false)
+                            }
+                            if (!episode.transcriptUrl.isNullOrBlank()) {
+                                InkBadge(text = "TRANSCRIP.", inverted = false)
+                            }
                         }
-                        if (!episode.chaptersUrl.isNullOrBlank() || !episode.embeddedChaptersJson.isNullOrBlank()) {
-                            InkBadge(text = "CAPÍTULOS", inverted = false)
-                        }
-                        if (!episode.transcriptUrl.isNullOrBlank()) {
-                            InkBadge(text = "TRANSCRIP.", inverted = false)
-                        }
+                        Spacer(modifier = Modifier.height(3.dp))
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = episode.title,
-                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                        style = InkTheme.typography.body.copy(
+                            fontWeight = if (isPlayingHere) FontWeight.ExtraBold else FontWeight.SemiBold
+                        ),
                         color = if (episode.isPlayed) colors.inkMuted else colors.ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "${episode.podcastTitle} • ${formatDurationMs(episode.durationMs)}",
                         style = InkTheme.typography.caption,
@@ -458,11 +611,18 @@ fun PodcastEpisodeCard(
             }
             if (progress > 0f && !episode.isPlayed) {
                 Spacer(modifier = Modifier.height(8.dp))
-                InkProgressBar(progress = progress)
+                InkProgressBar(
+                    progress = progress,
+                    modifier = Modifier.padding(
+                        start = if (isPlayingHere) spacing.screenHorizontal else 0.dp,
+                        end = 8.dp
+                    )
+                )
             }
-            Spacer(modifier = Modifier.height(6.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -496,12 +656,13 @@ fun PodcastEpisodeCard(
                     )
                 }
                 InkIconButton(
-                    icon = Icons.Rounded.PlayArrow,
+                    icon = if (isPlayingHere) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                     contentDescription = "Reproducir episodio",
-                    inverted = true,
+                    bordered = false,
                     onClick = onPlay
                 )
             }
         }
+        InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
     }
 }
