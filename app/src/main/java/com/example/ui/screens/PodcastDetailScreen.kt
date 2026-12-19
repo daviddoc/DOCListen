@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,7 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Podcasts
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,13 +30,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.EpisodeEntity
 import com.example.data.local.PodcastEntity
-import com.example.designsystem.InkCard
+import com.example.data.remote.RssAndOpmlParser
+import com.example.designsystem.InkCompactTag
 import com.example.designsystem.InkDialog
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkFilterChip
+import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkPageHeader
 import com.example.designsystem.InkScreenScaffold
@@ -54,11 +57,14 @@ fun PodcastDetailScreen(
     podcast: PodcastEntity?,
     episodes: List<EpisodeEntity>,
     activeMediaId: String?,
+    fullEpisodeTitles: Boolean,
     onBack: () -> Unit,
     onPlayEpisode: (EpisodeEntity) -> Unit,
     onEnqueueEpisode: (EpisodeEntity, Boolean) -> Unit,
     onDownloadEpisode: (EpisodeEntity) -> Unit,
     onDeleteDownload: (String) -> Unit,
+    onExportEpisode: (EpisodeEntity) -> Unit,
+    onToggleEpisodePlayed: (EpisodeEntity) -> Unit,
     onUpdateSettings: (Float?, Int, Boolean, Boolean) -> Unit,
     onUnsubscribe: () -> Unit
 ) {
@@ -67,6 +73,7 @@ fun PodcastDetailScreen(
     var filterMode by remember { mutableStateOf(EpisodeDetailFilter.ALL) }
     var sortOldestFirst by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var expandDescription by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
     val filtered = remember(episodes, filterMode, sortOldestFirst, searchQuery) {
@@ -95,6 +102,7 @@ fun PodcastDetailScreen(
                         InkIconButton(
                             icon = Icons.Rounded.Tune,
                             contentDescription = "Ajustes por podcast",
+                            bordered = false,
                             onClick = { showSettingsDialog = true },
                             modifier = Modifier.testTag("podcast_detail_settings_btn")
                         )
@@ -124,45 +132,63 @@ fun PodcastDetailScreen(
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
                 item {
-                    Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)) {
-                        InkCard(emphasized = true) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                InkMediaArtwork(
-                                    url = podcast.artworkUrl,
-                                    fallbackIcon = Icons.Rounded.Podcasts,
-                                    size = 76.dp
+                    val cleanDescription = remember(podcast.description) {
+                        RssAndOpmlParser.stripHtml(podcast.description)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = spacing.screenHorizontal, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            InkMediaArtwork(
+                                url = podcast.artworkUrl,
+                                fallbackIcon = Icons.Rounded.Podcasts,
+                                size = 80.dp
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = podcast.title,
+                                    style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold)
                                 )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                if (podcast.author.isNotBlank()) {
                                     Text(
-                                        text = podcast.title,
-                                        style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                    if (podcast.author.isNotBlank()) {
-                                        Text(
-                                            text = podcast.author,
-                                            style = InkTheme.typography.subtitle,
-                                            color = colors.inkSecondary
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "${episodes.size} episodios • Velocidad: ${podcast.preferredSpeed?.let { String.format(Locale.US, "%.2fx", it) } ?: "Global"}",
-                                        style = InkTheme.typography.caption,
-                                        color = colors.inkMuted
+                                        text = podcast.author,
+                                        style = InkTheme.typography.subtitle,
+                                        color = colors.inkSecondary
                                     )
                                 }
-                            }
-                            if (podcast.description.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = podcast.description,
-                                    style = InkTheme.typography.subtitle,
-                                    maxLines = 4
+                                    text = "${episodes.size} episodios • Velocidad: ${podcast.preferredSpeed?.let { String.format(Locale.US, "%.2fx", it) } ?: "Global"}",
+                                    style = InkTheme.typography.caption,
+                                    color = colors.inkMuted
+                                )
+                            }
+                        }
+                        if (cleanDescription.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = cleanDescription,
+                                style = InkTheme.typography.subtitle,
+                                color = colors.inkSecondary,
+                                maxLines = if (expandDescription) Int.MAX_VALUE else 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (cleanDescription.length > 130) {
+                                Text(
+                                    text = if (expandDescription) "Mostrar menos" else "Leer descripción completa",
+                                    style = InkTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink,
+                                    modifier = Modifier
+                                        .clickable { expandDescription = !expandDescription }
+                                        .padding(top = 6.dp, bottom = 2.dp)
                                 )
                             }
                         }
                     }
+                    InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
                 }
 
                 item {
@@ -171,37 +197,37 @@ fun PodcastDetailScreen(
                         onQueryChange = { searchQuery = it },
                         placeholder = "Buscar episodio en este podcast...",
                         modifier = Modifier
-                            .padding(horizontal = spacing.screenHorizontal, vertical = 4.dp)
+                            .padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)
                             .testTag("podcast_detail_search")
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         item {
-                            InkFilterChip(
+                            InkCompactTag(
                                 label = "Todos (${episodes.size})",
                                 selected = filterMode == EpisodeDetailFilter.ALL,
                                 onClick = { filterMode = EpisodeDetailFilter.ALL }
                             )
                         }
                         item {
-                            InkFilterChip(
+                            InkCompactTag(
                                 label = "Sin escuchar (${episodes.count { !it.isPlayed }})",
                                 selected = filterMode == EpisodeDetailFilter.UNPLAYED,
                                 onClick = { filterMode = EpisodeDetailFilter.UNPLAYED }
                             )
                         }
                         item {
-                            InkFilterChip(
+                            InkCompactTag(
                                 label = "Offline (${episodes.count { it.downloadStatus == "COMPLETED" }})",
                                 selected = filterMode == EpisodeDetailFilter.DOWNLOADED,
                                 onClick = { filterMode = EpisodeDetailFilter.DOWNLOADED }
                             )
                         }
                         item {
-                            InkFilterChip(
+                            InkCompactTag(
                                 label = if (sortOldestFirst) "Antiguos ↑" else "Recientes ↓",
                                 selected = sortOldestFirst,
                                 onClick = { sortOldestFirst = !sortOldestFirst },
@@ -218,10 +244,14 @@ fun PodcastDetailScreen(
                         episode = ep,
                         isPlayingHere = ep.guid == activeMediaId,
                         showArchiveButton = false,
+                        fullTitle = fullEpisodeTitles,
                         onPlay = { onPlayEpisode(ep) },
                         onEnqueue = { onEnqueueEpisode(ep, false) },
+                        onEnqueueNext = { onEnqueueEpisode(ep, true) },
                         onDownload = { onDownloadEpisode(ep) },
                         onDeleteDownload = { onDeleteDownload(ep.guid) },
+                        onExport = { onExportEpisode(ep) },
+                        onTogglePlayed = { onToggleEpisodePlayed(ep) },
                         onArchive = {}
                     )
                 }

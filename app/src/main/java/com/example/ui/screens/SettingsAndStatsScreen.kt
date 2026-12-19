@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Text
@@ -80,6 +81,9 @@ fun SettingsAndStatsScreen(
     onSetFormatSpeed: (MediaFormat, Float) -> Unit,
     onSetFormatSkipSilence: (MediaFormat, Boolean) -> Unit,
     onSetFormatVoiceBoost: (MediaFormat, Boolean) -> Unit,
+    onSetFullEpisodeTitles: (Boolean) -> Unit,
+    onPickExportFolder: () -> Unit,
+    onResetExportFolder: () -> Unit,
     onImportOpml: () -> Unit,
     onExportOpml: () -> Unit,
     onExportJsonBackup: () -> Unit,
@@ -189,6 +193,13 @@ fun SettingsAndStatsScreen(
                         }
                     }
                 }
+                InkSwitchRow(
+                    title = "Mostrar títulos de episodios completos",
+                    subtitle = "Muestra el título entero en varias líneas sin recortarlo",
+                    checked = prefs.fullEpisodeTitles,
+                    onCheckedChange = onSetFullEpisodeTitles,
+                    modifier = Modifier.testTag("settings_full_episode_titles")
+                )
             }
 
             // Default Sections on Startup
@@ -555,9 +566,32 @@ fun SettingsAndStatsScreen(
                 }
             }
 
-            // OPML & Manual Local JSON Backup
-            item { InkSectionHeader(title = "Portabilidad FOSS y respaldo local") }
+            // OPML, Audio Export Folder & Manual Local JSON Backup
+            item { InkSectionHeader(title = "Exportación de audio y respaldo local") }
             item {
+                val hasCustomFolder = prefs.podcastExportFolderUri.isNotBlank()
+                val folderLabel = if (hasCustomFolder) {
+                    prefs.podcastExportFolderName.ifBlank { "Carpeta personalizada" }
+                } else {
+                    "Automática (Música/DOCListen)"
+                }
+                InkListRow(
+                    title = "Carpeta al exportar podcasts",
+                    subtitle = folderLabel,
+                    leadingIcon = Icons.Rounded.FolderOpen,
+                    onClick = onPickExportFolder,
+                    modifier = Modifier.testTag("settings_export_folder"),
+                    trailing = if (hasCustomFolder) {
+                        {
+                            InkIconButton(
+                                icon = Icons.Rounded.Restore,
+                                contentDescription = "Volver a carpeta automática",
+                                bordered = false,
+                                onClick = onResetExportFolder
+                            )
+                        }
+                    } else null
+                )
                 InkListRow(
                     title = "Importar suscripciones OPML",
                     subtitle = "Compatible con AntennaPod, Pocket Casts y cualquier lector RSS",

@@ -1,8 +1,12 @@
 package com.example.data.repository
 
+import android.content.ContentValues
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Constraints
 import androidx.work.Data
@@ -37,11 +41,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class DOCListenRepository(
     private val context: Context,
@@ -49,6 +59,11 @@ class DOCListenRepository(
     private val apis: OpenAudioApis
 ) {
     private val workManager = WorkManager.getInstance(context)
+    private val exportHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
 
     // --- Reactive Observations ---
     val favoriteRadios: Flow<List<RadioStationEntity>> = db.radioDao().observeFavorites()
@@ -238,6 +253,8 @@ class DOCListenRepository(
     }
 
     suspend fun archiveFromInbox(guid: String) = db.episodeDao().setInInbox(guid, false)
+
+    suspend fun unarchiveFromInbox(guid: String) = db.episodeDao().setInInbox(guid, true)
 
     suspend fun toggleEpisodeFavorite(guid: String, favorite: Boolean) =
         db.episodeDao().setFavorite(guid, favorite)
@@ -474,6 +491,24 @@ class DOCListenRepository(
 
     suspend fun removeFromQueue(mediaId: String) = db.queueDao().remove(mediaId)
     suspend fun clearQueue() = db.queueDao().clearAll()
+
+    suspend fun getQueueSnapshot(): List<QueueItemEntity> = db.queueDao().getQueueOnce()
+
+    suspend fun restoreQueueItem(item: QueueItemEntity, index: Int) {
+        val existing = db.queueDao().getQueueOnce().filter { it.mediaId != item.mediaId }.toMutableList()
+        val targetIndex = index.coerceIn(0, existing.size)
+        existing.add(targetIndex, item)
+        val reindexed = existing.mapIndexed { idx, q -> q.copy(positionOrder = idx) }
+        db.queueDao().clearAll()
+        db.queueDao().upsertAll(reindexed)
+    }
+
+    suspend fun restoreQueue(items: List<QueueItemEntity>) {
+        if (items.isEmpty()) return
+        val reindexed = items.mapIndexed { idx, q -> q.copy(positionOrder = idx) }
+        db.queueDao().clearAll()
+        db.queueDao().upsertAll(reindexed)
+    }
 
     suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val list = db.queueDao().getQueueOnce().toMutableList()
@@ -715,6 +750,123 @@ class DOCListenRepository(
                 "Restaurado: $radiosCount radios, $podsCount podcasts, $bmCount marcadores"
             }
         }
+
+    // --- Export Podcast Episode Audio File (Automatic folder or Custom SAF folder) ---
+    suspend fun getEpisodeByGuid(guid: String): EpisodeEntity? = db.episodeDao().getByGuid(guid)
+
+    suspend fun exportEpisodeToAutomaticFolder(episode: EpisodeEntity): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val (ext, mime) = detectAudioExtensionAndMime(episode)
+                val safePodcast = sanitizeFileName(episode.podcastTitle).ifBlank { "Podcasts" }
+                val safeTitle = sanitizeFileName(episode.title).ifBlank { "episodio" }
+                val fileName = "$safeTitle.$ext"
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val relativePath = "${Environment.DIRECTORY_MUSIC}/DOCListen/$safePodcast"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                        put(MediaStore.Audio.Media.TITLE, episode.title)
+                        put(MediaStore.Audio.Media.ARTIST, episode.podcastTitle)
+                        put(MediaStore.Audio.Media.ALBUM, episode.podcastTitle)
+                        put(MediaStore.Audio.Media.IS_PODCAST, 1)
+                        put(MediaStore.Audio.Media.RELATIVE_PATH, relativePath)
+                        put(MediaStore.Audio.Media.IS_PENDING, 1)
+                    }
+                    val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("No se pudo crear el archivo en Música/DOCListen")
+                    try {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            writeEpisodeAudioToStream(episode, out)
+                        } ?: error("No se pudo abrir flujo de escritura")
+                        val doneValues = ContentValues().apply {
+                            put(MediaStore.Audio.Media.IS_PENDING, 0)
+                        }
+                        context.contentResolver.update(uri, doneValues, null, null)
+                    } catch (t: Throwable) {
+                        context.contentResolver.delete(uri, null, null)
+                        throw t
+                    }
+                    "Exportado en Música/DOCListen/$safePodcast/$fileName"
+                } else {
+                    val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+                    val dir = File(base, "DOCListen/$safePodcast").apply { mkdirs() }
+                    val outFile = File(dir, fileName)
+                    FileOutputStream(outFile).use { out ->
+                        writeEpisodeAudioToStream(episode, out)
+                    }
+                    "Exportado en ${outFile.parentFile?.name}/$fileName"
+                }
+            }
+        }
+
+    suspend fun exportEpisodeToCustomFolder(episode: EpisodeEntity, treeUri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val root = DocumentFile.fromTreeUri(context, treeUri)
+                    ?: error("No hay acceso a la carpeta seleccionada")
+                val (ext, mime) = detectAudioExtensionAndMime(episode)
+                val safePodcast = sanitizeFileName(episode.podcastTitle).take(32)
+                val safeTitle = sanitizeFileName(episode.title).ifBlank { "episodio" }
+                val baseName = if (safePodcast.isNotBlank()) "$safePodcast - $safeTitle" else safeTitle
+                val fullFileName = "$baseName.$ext"
+
+                // Replace existing file with same name if present
+                root.findFile(fullFileName)?.delete()
+                val docFile = root.createFile(mime, fullFileName)
+                    ?: root.createFile("application/octet-stream", fullFileName)
+                    ?: error("No se pudo crear el archivo en la carpeta elegida")
+
+                context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
+                    writeEpisodeAudioToStream(episode, out)
+                } ?: error("No se pudo escribir en la carpeta elegida")
+
+                val folderLabel = root.name ?: "carpeta elegida"
+                "Exportado en $folderLabel/${docFile.name ?: fullFileName}"
+            }
+        }
+
+    private fun writeEpisodeAudioToStream(episode: EpisodeEntity, output: OutputStream) {
+        val localPath = episode.localFilePath
+        if (!localPath.isNullOrBlank()) {
+            val f = File(localPath)
+            if (f.exists() && f.length() > 0L) {
+                FileInputStream(f).use { input -> input.copyTo(output, bufferSize = 32 * 1024) }
+                return
+            }
+        }
+        val req = Request.Builder()
+            .url(episode.audioUrl)
+            .header("User-Agent", "DOCListen/1.0 (FOSS Android Audio Player)")
+            .build()
+        exportHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Error descargando audio (HTTP ${resp.code})")
+            val body = resp.body ?: error("Respuesta de audio vacía")
+            body.byteStream().use { input -> input.copyTo(output, bufferSize = 32 * 1024) }
+        }
+    }
+
+    private fun detectAudioExtensionAndMime(episode: EpisodeEntity): Pair<String, String> {
+        val candidate = (episode.localFilePath ?: episode.audioUrl)
+            .substringBefore('?')
+            .substringAfterLast('.', "")
+            .lowercase(Locale.ROOT)
+        return when (candidate) {
+            "m4a", "mp4", "aac" -> "m4a" to "audio/mp4"
+            "ogg", "oga" -> "ogg" to "audio/ogg"
+            "opus" -> "opus" to "audio/opus"
+            "wav" -> "wav" to "audio/wav"
+            "flac" -> "flac" to "audio/flac"
+            else -> "mp3" to "audio/mpeg"
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String =
+        raw.replace(Regex("[\\\\/:*?\"<>|]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(72)
 
     // --- Helpers ---
     fun episodeToPlayable(ep: EpisodeEntity, podcast: PodcastEntity? = null): PlayableAudio =

@@ -385,6 +385,32 @@ class AudioEngineController(
         controller?.pause()
     }
 
+    fun stopAndDismiss() {
+        cancelAutoNext()
+        sleepTimer.cancel()
+        val state = _playbackState.value
+        val item = state.currentItem
+        if (item != null && item.format != MediaFormat.RADIO) {
+            val pos = controller?.currentPosition ?: state.positionMs
+            val dur = (controller?.duration?.takeIf { it > 0 } ?: state.durationMs)
+            val chIdx = state.currentChapterIndex
+            scope.launch {
+                repository.savePlaybackProgress(
+                    mediaId = item.mediaId,
+                    format = item.format,
+                    parentId = item.parentId,
+                    positionMs = pos,
+                    durationMs = dur,
+                    chapterIndex = chIdx
+                )
+            }
+        }
+        controller?.stop()
+        controller?.clearMediaItems()
+        currentAudiobookChapters = emptyList()
+        _playbackState.value = PlaybackUiState()
+    }
+
     fun seekTo(positionMs: Long) {
         cancelAutoNext()
         val mc = controller ?: return

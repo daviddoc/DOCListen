@@ -119,7 +119,12 @@ data class UserPreferences(
     val swipeDownToMinimizePlayer: Boolean = true,
     val miniPlayerHorizontalSwipe: Boolean = true,
     val inboxSwipeRightAction: InboxSwipeAction = InboxSwipeAction.QUEUE,
-    val inboxSwipeLeftAction: InboxSwipeAction = InboxSwipeAction.ARCHIVE
+    val inboxSwipeLeftAction: InboxSwipeAction = InboxSwipeAction.ARCHIVE,
+    // Display preferences
+    val fullEpisodeTitles: Boolean = false,
+    // Podcast audio export destination (empty = automatic Music/DOCListen folder)
+    val podcastExportFolderUri: String = "",
+    val podcastExportFolderName: String = ""
 )
 
 data class ChapterItem(

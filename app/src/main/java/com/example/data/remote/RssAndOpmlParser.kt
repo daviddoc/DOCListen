@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Xml
+import androidx.core.text.HtmlCompat
 import com.example.data.local.AudiobookChapterEntity
 import com.example.data.local.EpisodeEntity
 import com.example.data.local.PodcastEntity
@@ -422,18 +423,21 @@ object RssAndOpmlParser {
         return found.take(20)
     }
 
-    fun stripHtml(html: String): String =
-        html.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n\n")
-            .replace(Regex("<[^>]*>"), "")
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
+    fun stripHtml(html: String): String {
+        if (html.isBlank()) return ""
+        val decoded = runCatching {
+            HtmlCompat.fromHtml(html, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+        }.getOrElse {
+            html.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+                .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n\n")
+                .replace(Regex("<[^>]*>"), "")
+        }
+        return decoded
+            .replace('\u00A0', ' ')
+            .replace(Regex("[ \\t]+\n"), "\n")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
+    }
 
     private fun parseRssDate(raw: String): Long {
         val clean = raw.trim()

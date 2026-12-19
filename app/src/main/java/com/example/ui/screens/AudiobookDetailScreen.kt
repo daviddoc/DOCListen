@@ -39,8 +39,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.AudiobookChapterEntity
 import com.example.data.local.AudiobookEntity
 import com.example.data.model.AudiobookSource
+import com.example.data.remote.RssAndOpmlParser
 import com.example.designsystem.InkBadge
-import com.example.designsystem.InkCard
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
@@ -105,6 +105,10 @@ fun AudiobookDetailScreen(
             val offlineCount = chapters.count { it.downloadStatus == "COMPLETED" }
 
             var chapterQuery by remember { mutableStateOf("") }
+            var expandBookDesc by remember { mutableStateOf(false) }
+            val cleanBookDescription = remember(book.description) {
+                RssAndOpmlParser.stripHtml(book.description)
+            }
             val filteredChapters = remember(chapters, chapterQuery) {
                 val q = chapterQuery.trim()
                 if (q.isBlank()) chapters
@@ -118,90 +122,105 @@ fun AudiobookDetailScreen(
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
                 item {
-                    Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)) {
-                        InkCard(emphasized = true) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                InkMediaArtwork(
-                                    url = book.artworkUri,
-                                    fallbackIcon = Icons.AutoMirrored.Rounded.MenuBook,
-                                    size = 76.dp
-                                )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    val sourceLabel = when (book.sourceType) {
-                                        AudiobookSource.LOCAL_SAF.name -> "LOCAL SAF"
-                                        AudiobookSource.INTERNET_ARCHIVE.name -> "ARCHIVE.ORG"
-                                        else -> "LIBRIVOX"
-                                    }
-                                    InkBadge(
-                                        text = sourceLabel,
-                                        inverted = true
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = book.title,
-                                        style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                    Text(
-                                        text = book.author,
-                                        style = InkTheme.typography.subtitle,
-                                        color = colors.inkSecondary
-                                    )
-                                    Text(
-                                        text = "${chapters.size} capítulos • $offlineCount offline",
-                                        style = InkTheme.typography.caption,
-                                        color = colors.inkMuted
-                                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = spacing.screenHorizontal, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            InkMediaArtwork(
+                                url = book.artworkUri,
+                                fallbackIcon = Icons.AutoMirrored.Rounded.MenuBook,
+                                size = 80.dp
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                val sourceLabel = when (book.sourceType) {
+                                    AudiobookSource.LOCAL_SAF.name -> "LOCAL SAF"
+                                    AudiobookSource.INTERNET_ARCHIVE.name -> "ARCHIVE.ORG"
+                                    else -> "LIBRIVOX"
                                 }
-                            }
-                            if (book.description.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = book.description,
-                                    style = InkTheme.typography.subtitle,
-                                    maxLines = 4
+                                InkBadge(
+                                    text = sourceLabel,
+                                    inverted = true
                                 )
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Progreso total (${(overallProgress * 100).toInt()}%)",
-                                    style = InkTheme.typography.caption,
+                                    text = book.title,
+                                    style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = book.author,
+                                    style = InkTheme.typography.subtitle,
                                     color = colors.inkSecondary
                                 )
                                 Text(
-                                    text = "${formatDurationMs(elapsedTotalMs)} / ${formatDurationMs(totalMs)}",
+                                    text = "${chapters.size} capítulos • $offlineCount offline",
                                     style = InkTheme.typography.caption,
                                     color = colors.inkMuted
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            InkProgressBar(progress = overallProgress)
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                InkPrimaryButton(
-                                    text = if (book.currentPositionMs > 0 || book.currentChapterIndex > 0) "Reanudar" else "Escuchar",
-                                    icon = Icons.Rounded.PlayArrow,
-                                    onClick = { onPlayBook(book, chapters, null) },
-                                    modifier = Modifier.weight(1f).testTag("audiobook_play_btn")
+                        }
+                        if (cleanBookDescription.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = cleanBookDescription,
+                                style = InkTheme.typography.subtitle,
+                                color = colors.inkSecondary,
+                                maxLines = if (expandBookDesc) Int.MAX_VALUE else 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (cleanBookDescription.length > 130) {
+                                Text(
+                                    text = if (expandBookDesc) "Mostrar menos" else "Leer sinopsis completa",
+                                    style = InkTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink,
+                                    modifier = Modifier
+                                        .clickable { expandBookDesc = !expandBookDesc }
+                                        .padding(top = 6.dp, bottom = 2.dp)
                                 )
-                                if (book.sourceType != AudiobookSource.LOCAL_SAF.name && offlineCount < chapters.size) {
-                                    InkOutlinedButton(
-                                        text = "Offline",
-                                        icon = Icons.Rounded.Download,
-                                        onClick = { onDownloadAll(book.id) },
-                                        modifier = Modifier.weight(1f).testTag("audiobook_download_btn")
-                                    )
-                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Progreso total (${(overallProgress * 100).toInt()}%)",
+                                style = InkTheme.typography.caption,
+                                color = colors.inkSecondary
+                            )
+                            Text(
+                                text = "${formatDurationMs(elapsedTotalMs)} / ${formatDurationMs(totalMs)}",
+                                style = InkTheme.typography.caption,
+                                color = colors.inkMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        InkProgressBar(progress = overallProgress)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            InkPrimaryButton(
+                                text = if (book.currentPositionMs > 0 || book.currentChapterIndex > 0) "Reanudar" else "Escuchar",
+                                icon = Icons.Rounded.PlayArrow,
+                                onClick = { onPlayBook(book, chapters, null) },
+                                modifier = Modifier.weight(1f).testTag("audiobook_play_btn")
+                            )
+                            if (book.sourceType != AudiobookSource.LOCAL_SAF.name && offlineCount < chapters.size) {
+                                InkOutlinedButton(
+                                    text = "Offline",
+                                    icon = Icons.Rounded.Download,
+                                    onClick = { onDownloadAll(book.id) },
+                                    modifier = Modifier.weight(1f).testTag("audiobook_download_btn")
+                                )
                             }
                         }
                     }
+                    InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
                 }
 
                 if (chapters.size > 5) {

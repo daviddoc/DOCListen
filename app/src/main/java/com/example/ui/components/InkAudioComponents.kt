@@ -1,10 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,9 +51,11 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -185,6 +194,7 @@ fun InkMiniPlayer(
     onTogglePlayPause: () -> Unit,
     onFastForward: () -> Unit,
     onSwipePause: () -> Unit = onTogglePlayPause,
+    onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val item = state.currentItem ?: return
@@ -192,9 +202,24 @@ fun InkMiniPlayer(
     val spacing = InkTheme.spacing
     val shape = InkTheme.shapes.container(roundedRadius = 14.dp, pillRadius = 22.dp)
     val density = LocalDensity.current
-    val swipeThresholdPx = with(density) { 68.dp.toPx() }
+    val haptic = LocalHapticFeedback.current
+    val swipeHorizontalPx = with(density) { 68.dp.toPx() }
+    val swipeUpPx = with(density) { 34.dp.toPx() }
+    val swipeDownPx = with(density) { 44.dp.toPx() }
+
     var rawDragX by remember(item.mediaId) { mutableFloatStateOf(0f) }
-    val animatedOffsetX by animateFloatAsState(targetValue = rawDragX, label = "mini_player_drag")
+    var rawDragY by remember(item.mediaId) { mutableFloatStateOf(0f) }
+    val animatedOffsetX by animateFloatAsState(
+        targetValue = rawDragX,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "mini_player_drag_x"
+    )
+    val animatedOffsetY by animateFloatAsState(
+        targetValue = rawDragY,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "mini_player_drag_y"
+    )
+    val dismissAlpha = (1f - (animatedOffsetY / (swipeDownPx * 2.2f)).coerceIn(0f, 0.45f))
 
     val progress = if (item.format == MediaFormat.RADIO) {
         1f
@@ -210,31 +235,79 @@ fun InkMiniPlayer(
         MediaFormat.AUDIOBOOK -> Icons.AutoMirrored.Rounded.MenuBook
     }
 
-    val swipeMod = if (horizontalSwipeEnabled) {
-        Modifier.pointerInput(item.mediaId, item.format) {
-            detectHorizontalDragGestures(
-                onDragEnd = {
-                    when {
-                        rawDragX < -swipeThresholdPx -> onFastForward()
-                        rawDragX > swipeThresholdPx -> onSwipePause()
+    val swipeMod = Modifier.pointerInput(item.mediaId, item.format, horizontalSwipeEnabled) {
+        var lockedAxis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
+        detectDragGestures(
+            onDragStart = {
+                lockedAxis = 0
+                rawDragX = 0f
+                rawDragY = 0f
+            },
+            onDragEnd = {
+                when (lockedAxis) {
+                    2 -> {
+                        when {
+                            rawDragY < -swipeUpPx -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onExpand()
+                            }
+                            rawDragY > swipeDownPx -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDismiss()
+                            }
+                        }
                     }
-                    rawDragX = 0f
-                },
-                onDragCancel = { rawDragX = 0f },
-                onHorizontalDrag = { _, dragAmount ->
-                    rawDragX = (rawDragX + dragAmount).coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
+                    1 -> if (horizontalSwipeEnabled) {
+                        when {
+                            rawDragX < -swipeHorizontalPx -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onFastForward()
+                            }
+                            rawDragX > swipeHorizontalPx -> {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSwipePause()
+                            }
+                        }
+                    }
                 }
-            )
-        }
-    } else {
-        Modifier
+                lockedAxis = 0
+                rawDragX = 0f
+                rawDragY = 0f
+            },
+            onDragCancel = {
+                lockedAxis = 0
+                rawDragX = 0f
+                rawDragY = 0f
+            },
+            onDrag = { change, dragAmount ->
+                if (lockedAxis == 0) {
+                    if (kotlin.math.abs(dragAmount.y) >= kotlin.math.abs(dragAmount.x) * 0.9f) {
+                        lockedAxis = 2
+                    } else if (horizontalSwipeEnabled) {
+                        lockedAxis = 1
+                    } else {
+                        lockedAxis = 2
+                    }
+                }
+                change.consume()
+                if (lockedAxis == 2) {
+                    rawDragY = (rawDragY + dragAmount.y).coerceIn(-swipeUpPx * 1.4f, swipeDownPx * 1.7f)
+                } else if (lockedAxis == 1 && horizontalSwipeEnabled) {
+                    rawDragX = (rawDragX + dragAmount.x).coerceIn(-swipeHorizontalPx * 1.4f, swipeHorizontalPx * 1.4f)
+                }
+            }
+        )
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = spacing.md, vertical = 6.dp)
-            .graphicsLayer { translationX = animatedOffsetX }
+            .graphicsLayer {
+                translationX = animatedOffsetX
+                translationY = animatedOffsetY
+                alpha = dismissAlpha
+            }
             .clip(shape)
             .background(colors.ink, shape)
             .then(swipeMod)
@@ -247,10 +320,24 @@ fun InkMiniPlayer(
             height = 3.dp,
             inverted = true
         )
+        // Subtle drag affordance pill (swipe up to expand, swipe down to close)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(2.5.dp)
+                    .background(colors.paper.copy(alpha = 0.35f), CircleShape)
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             InkMediaArtwork(
@@ -494,3 +581,79 @@ fun InkNavigationRail(
         )
     }
 }
+
+/**
+ * Monochrome editorial loading skeleton with gentle ink pulse, replacing bare spinners.
+ */
+@Composable
+fun InkListSkeleton(
+    count: Int = 6,
+    modifier: Modifier = Modifier
+) {
+    val colors = InkTheme.colors
+    val spacing = InkTheme.spacing
+    val shape = InkTheme.shapes.control(roundedRadius = 8.dp, pillRadius = 14.dp)
+    val barShape = InkTheme.shapes.badge(roundedRadius = 4.dp)
+    val transition = rememberInfiniteTransition(label = "ink_skeleton_pulse")
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.19f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ink_skeleton_alpha"
+    )
+    val fill = colors.ink.copy(alpha = pulseAlpha)
+    val secondaryFill = colors.ink.copy(alpha = pulseAlpha * 0.72f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .testTag("ink_list_skeleton")
+    ) {
+        repeat(count) { idx ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.screenHorizontal, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(shape)
+                        .background(fill, shape)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (idx % 2 == 0) 0.78f else 0.64f)
+                            .height(14.dp)
+                            .clip(barShape)
+                            .background(fill, barShape)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (idx % 2 == 0) 0.48f else 0.56f)
+                            .height(10.dp)
+                            .clip(barShape)
+                            .background(secondaryFill, barShape)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(secondaryFill, CircleShape)
+                )
+            }
+            InkHairlineDivider(modifier = Modifier.padding(horizontal = spacing.screenHorizontal))
+        }
+    }
+}
+

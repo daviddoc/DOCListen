@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
@@ -24,13 +26,18 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,16 +48,19 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.RadioStationEntity
 import com.example.data.model.RadioDefaultSection
 import com.example.data.model.RadioStationPreview
+import com.example.designsystem.InkCompactTag
 import com.example.designsystem.InkDialog
 import com.example.designsystem.InkEmptyState
-import com.example.designsystem.InkFilterChip
 import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
 import com.example.designsystem.InkTheme
+import com.example.designsystem.InkUnderlineTabs
+import com.example.ui.components.InkListSkeleton
 import com.example.ui.components.InkMediaArtwork
 import com.example.ui.viewmodel.AsyncLoadState
+import kotlinx.coroutines.launch
 
 private enum class RadioTabMode(val label: String) {
     SPAIN("España"),
@@ -98,6 +108,7 @@ private val radioGenreTags = listOf(
     "Colombia" to "country:CO"
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RadioScreen(
     defaultSection: RadioDefaultSection,
@@ -116,191 +127,220 @@ fun RadioScreen(
     onAddCustomRadio: (name: String, url: String, tags: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    val initialMode = remember(defaultSection) {
-        when (defaultSection) {
-            RadioDefaultSection.SPAIN -> RadioTabMode.SPAIN
-            RadioDefaultSection.EXPLORE -> RadioTabMode.EXPLORE
-            RadioDefaultSection.FAVORITES -> RadioTabMode.FAVORITES
-            RadioDefaultSection.RECENT -> RadioTabMode.RECENT
+    val scope = rememberCoroutineScope()
+    val initialIndex = remember(defaultSection) {
+        RadioTabMode.entries.indexOf(
+            when (defaultSection) {
+                RadioDefaultSection.SPAIN -> RadioTabMode.SPAIN
+                RadioDefaultSection.EXPLORE -> RadioTabMode.EXPLORE
+                RadioDefaultSection.FAVORITES -> RadioTabMode.FAVORITES
+                RadioDefaultSection.RECENT -> RadioTabMode.RECENT
+            }
+        ).coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialIndex) { RadioTabMode.entries.size }
+    LaunchedEffect(initialIndex) {
+        if (pagerState.currentPage != initialIndex) {
+            pagerState.scrollToPage(initialIndex)
         }
     }
-    var selectedMode by remember(initialMode) { mutableStateOf(initialMode) }
+
     var spainQuery by remember { mutableStateOf("") }
     var selectedSpainFilter by remember { mutableStateOf("Todas") }
+    var spainTag by remember { mutableStateOf("") }
     var globalQuery by remember { mutableStateOf("") }
     var selectedGenre by remember { mutableStateOf("Top") }
+    var globalFilterVal by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
 
     val favoriteIds = remember(favorites) { favorites.map { it.stationUuid }.toSet() }
 
-    Column(modifier = modifier.fillMaxSize().testTag("radio_screen")) {
-        // Sub-tabs (scrollable) + Add custom URL button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = spacing.screenHorizontal, end = spacing.screenHorizontal - 8.dp, top = 6.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items(RadioTabMode.entries) { mode ->
-                    InkFilterChip(
-                        label = if (mode == RadioTabMode.FAVORITES && favorites.isNotEmpty()) "${mode.label} (${favorites.size})" else mode.label,
-                        selected = selectedMode == mode,
-                        onClick = { selectedMode = mode },
-                        modifier = Modifier.testTag("radio_mode_${mode.name.lowercase()}")
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            InkIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = "Añadir URL de radio personalizada",
-                onClick = { showAddDialog = true },
-                modifier = Modifier.testTag("radio_add_custom_btn")
-            )
+    val radioTabLabels = remember(favorites.size) {
+        RadioTabMode.entries.map { mode ->
+            if (mode == RadioTabMode.FAVORITES && favorites.isNotEmpty()) "${mode.label} (${favorites.size})" else mode.label
         }
+    }
 
-        if (selectedMode == RadioTabMode.SPAIN) {
-            InkSearchBar(
-                query = spainQuery,
-                onQueryChange = { spainQuery = it },
-                placeholder = "Buscar emisora española (RNE, SER, COPE, local...)",
-                onSearch = {
-                    selectedSpainFilter = if (spainQuery.isBlank()) "Todas" else "Búsqueda"
-                    onSearchSpain(spainQuery, "")
-                },
-                modifier = Modifier
-                    .padding(horizontal = spacing.screenHorizontal, vertical = 6.dp)
-                    .testTag("radio_spain_search_bar")
-            )
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(spainRadioFilters) { filter ->
-                    InkFilterChip(
-                        label = filter.label,
-                        selected = selectedSpainFilter == filter.label,
-                        onClick = {
-                            selectedSpainFilter = filter.label
-                            spainQuery = filter.query
-                            onSearchSpain(filter.query, filter.tag)
-                        }
-                    )
-                }
+    val refreshExplore: () -> Unit = {
+        when {
+            globalFilterVal.isBlank() && globalQuery.isBlank() -> onLoadTop()
+            globalFilterVal.startsWith("country:") -> onSearch(globalQuery, "", globalFilterVal.removePrefix("country:"))
+            else -> onSearch(globalQuery, globalFilterVal, "")
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize().testTag("radio_screen")) {
+        InkUnderlineTabs(
+            tabs = radioTabLabels,
+            selectedIndex = pagerState.currentPage,
+            onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+            trailing = {
+                InkIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Añadir URL de radio personalizada",
+                    bordered = false,
+                    onClick = { showAddDialog = true },
+                    modifier = Modifier.testTag("radio_add_custom_btn")
+                )
             }
-        } else if (selectedMode == RadioTabMode.EXPLORE) {
-            InkSearchBar(
-                query = globalQuery,
-                onQueryChange = { globalQuery = it },
-                placeholder = "Buscar emisora en todo el mundo...",
-                onSearch = { onSearch(globalQuery, "", "") },
-                modifier = Modifier
-                    .padding(horizontal = spacing.screenHorizontal, vertical = 6.dp)
-                    .testTag("radio_search_bar")
-            )
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(radioGenreTags) { (label, filterVal) ->
-                    InkFilterChip(
-                        label = label,
-                        selected = selectedGenre == label,
-                        onClick = {
-                            selectedGenre = label
-                            when {
-                                filterVal.isBlank() -> onLoadTop()
-                                filterVal.startsWith("country:") -> onSearch(globalQuery, "", filterVal.removePrefix("country:"))
-                                else -> onSearch(globalQuery, filterVal, "")
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) { page ->
+            when (RadioTabMode.entries[page]) {
+                RadioTabMode.SPAIN -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        InkSearchBar(
+                            query = spainQuery,
+                            onQueryChange = { spainQuery = it },
+                            placeholder = "Buscar emisora española (RNE, SER, COPE, local...)",
+                            onSearch = {
+                                selectedSpainFilter = if (spainQuery.isBlank()) "Todas" else "Búsqueda"
+                                spainTag = ""
+                                onSearchSpain(spainQuery, "")
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)
+                                .testTag("radio_spain_search_bar")
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(spainRadioFilters) { filter ->
+                                InkCompactTag(
+                                    label = filter.label,
+                                    selected = selectedSpainFilter == filter.label,
+                                    onClick = {
+                                        selectedSpainFilter = filter.label
+                                        spainQuery = filter.query
+                                        spainTag = filter.tag
+                                        onSearchSpain(filter.query, filter.tag)
+                                    }
+                                )
                             }
                         }
-                    )
+                        RemoteRadioListContent(
+                            state = spainState,
+                            sectionTitle = "Radios de España ($selectedSpainFilter)",
+                            emptySubtitle = "Prueba otra emisora o añade directamente su URL de stream.",
+                            favoriteIds = favoriteIds,
+                            activeMediaId = activeMediaId,
+                            onRefresh = { onSearchSpain(spainQuery, spainTag) },
+                            onAddCustom = { showAddDialog = true },
+                            onPlayPreview = onPlayPreview,
+                            onToggleFavoritePreview = onToggleFavoritePreview
+                        )
+                    }
                 }
-            }
-        }
 
-        when (selectedMode) {
-            RadioTabMode.SPAIN -> {
-                RemoteRadioListContent(
-                    state = spainState,
-                    sectionTitle = "Radios de España ($selectedSpainFilter)",
-                    loadingLabel = "Cargando emisoras españolas...",
-                    emptySubtitle = "Prueba otra emisora o añade directamente su URL de stream.",
-                    favoriteIds = favoriteIds,
-                    activeMediaId = activeMediaId,
-                    onRetry = { onSearchSpain(spainQuery, "") },
-                    onAddCustom = { showAddDialog = true },
-                    onPlayPreview = onPlayPreview,
-                    onToggleFavoritePreview = onToggleFavoritePreview
-                )
-            }
-            RadioTabMode.EXPLORE -> {
-                RemoteRadioListContent(
-                    state = discoveryState,
-                    sectionTitle = "Emisoras abiertas ($selectedGenre)",
-                    loadingLabel = "Consultando directorio abierto Radio Browser...",
-                    emptySubtitle = "Prueba otro término, género o añade tu propia URL de stream.",
-                    favoriteIds = favoriteIds,
-                    activeMediaId = activeMediaId,
-                    onRetry = onLoadTop,
-                    onAddCustom = { showAddDialog = true },
-                    onPlayPreview = onPlayPreview,
-                    onToggleFavoritePreview = onToggleFavoritePreview
-                )
-            }
-            RadioTabMode.FAVORITES -> {
-                if (favorites.isEmpty()) {
-                    InkEmptyState(
-                        title = "Sin emisoras favoritas",
-                        subtitle = "Toca el icono de corazón en cualquier emisora o añade un enlace directo.",
-                        icon = Icons.Rounded.FavoriteBorder,
-                        actionLabel = "Ver radios de España",
-                        onActionClick = { selectedMode = RadioTabMode.SPAIN }
-                    )
-                } else {
-                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                        item { InkSectionHeader(title = "Mis emisoras guardadas") }
-                        items(favorites, key = { it.stationUuid }) { st ->
-                            RadioStationCard(
-                                name = st.name,
-                                subtitle = buildRadioSubtitle(st.country, st.tags, st.codec, st.bitrate),
-                                artworkUrl = st.faviconUrl,
-                                isFavorite = st.isFavorite,
-                                isPlayingHere = st.stationUuid == activeMediaId,
-                                onPlay = { onPlayEntity(st) },
-                                onToggleFavorite = { onToggleFavoriteEntity(st) }
-                            )
+                RadioTabMode.EXPLORE -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        InkSearchBar(
+                            query = globalQuery,
+                            onQueryChange = { globalQuery = it },
+                            placeholder = "Buscar emisora en todo el mundo...",
+                            onSearch = { onSearch(globalQuery, "", "") },
+                            modifier = Modifier
+                                .padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)
+                                .testTag("radio_search_bar")
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(radioGenreTags) { (label, filterVal) ->
+                                InkCompactTag(
+                                    label = label,
+                                    selected = selectedGenre == label,
+                                    onClick = {
+                                        selectedGenre = label
+                                        globalFilterVal = filterVal
+                                        when {
+                                            filterVal.isBlank() -> onLoadTop()
+                                            filterVal.startsWith("country:") -> onSearch(globalQuery, "", filterVal.removePrefix("country:"))
+                                            else -> onSearch(globalQuery, filterVal, "")
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        RemoteRadioListContent(
+                            state = discoveryState,
+                            sectionTitle = "Emisoras abiertas ($selectedGenre)",
+                            emptySubtitle = "Prueba otro término, género o añade tu propia URL de stream.",
+                            favoriteIds = favoriteIds,
+                            activeMediaId = activeMediaId,
+                            onRefresh = refreshExplore,
+                            onAddCustom = { showAddDialog = true },
+                            onPlayPreview = onPlayPreview,
+                            onToggleFavoritePreview = onToggleFavoritePreview
+                        )
+                    }
+                }
+
+                RadioTabMode.FAVORITES -> {
+                    if (favorites.isEmpty()) {
+                        InkEmptyState(
+                            title = "Sin emisoras favoritas",
+                            subtitle = "Toca el icono de corazón en cualquier emisora o añade un enlace directo.",
+                            icon = Icons.Rounded.FavoriteBorder,
+                            actionLabel = "Ver radios de España",
+                            onActionClick = {
+                                scope.launch { pagerState.animateScrollToPage(RadioTabMode.entries.indexOf(RadioTabMode.SPAIN)) }
+                            }
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 24.dp)
+                        ) {
+                            item { InkSectionHeader(title = "Mis emisoras guardadas") }
+                            items(favorites, key = { it.stationUuid }) { st ->
+                                RadioStationCard(
+                                    name = st.name,
+                                    subtitle = buildRadioSubtitle(st.country, st.tags, st.codec, st.bitrate),
+                                    artworkUrl = st.faviconUrl,
+                                    isFavorite = st.isFavorite,
+                                    isPlayingHere = st.stationUuid == activeMediaId,
+                                    onPlay = { onPlayEntity(st) },
+                                    onToggleFavorite = { onToggleFavoriteEntity(st) }
+                                )
+                            }
                         }
                     }
                 }
-            }
-            RadioTabMode.RECENT -> {
-                if (recent.isEmpty()) {
-                    InkEmptyState(
-                        title = "Sin historial de radio",
-                        subtitle = "Las emisoras que sintonices aparecerán aquí para volver en un toque.",
-                        icon = Icons.Rounded.Radio
-                    )
-                } else {
-                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                        item { InkSectionHeader(title = "Sintonizadas recientemente") }
-                        items(recent, key = { it.stationUuid }) { st ->
-                            RadioStationCard(
-                                name = st.name,
-                                subtitle = buildRadioSubtitle(st.country, st.tags, st.codec, st.bitrate),
-                                artworkUrl = st.faviconUrl,
-                                isFavorite = st.isFavorite,
-                                isPlayingHere = st.stationUuid == activeMediaId,
-                                onPlay = { onPlayEntity(st) },
-                                onToggleFavorite = { onToggleFavoriteEntity(st) }
-                            )
+
+                RadioTabMode.RECENT -> {
+                    if (recent.isEmpty()) {
+                        InkEmptyState(
+                            title = "Sin historial de radio",
+                            subtitle = "Las emisoras que sintonices aparecerán aquí para volver en un toque.",
+                            icon = Icons.Rounded.Radio
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 24.dp)
+                        ) {
+                            item { InkSectionHeader(title = "Sintonizadas recientemente") }
+                            items(recent, key = { it.stationUuid }) { st ->
+                                RadioStationCard(
+                                    name = st.name,
+                                    subtitle = buildRadioSubtitle(st.country, st.tags, st.codec, st.bitrate),
+                                    artworkUrl = st.faviconUrl,
+                                    isFavorite = st.isFavorite,
+                                    isPlayingHere = st.stationUuid == activeMediaId,
+                                    onPlay = { onPlayEntity(st) },
+                                    onToggleFavorite = { onToggleFavoriteEntity(st) }
+                                )
+                            }
                         }
                     }
                 }
@@ -349,69 +389,79 @@ fun RadioScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RemoteRadioListContent(
     state: AsyncLoadState<List<RadioStationPreview>>,
     sectionTitle: String,
-    loadingLabel: String,
     emptySubtitle: String,
     favoriteIds: Set<String>,
     activeMediaId: String?,
-    onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onAddCustom: () -> Unit,
     onPlayPreview: (RadioStationPreview) -> Unit,
     onToggleFavoritePreview: (RadioStationPreview) -> Unit
 ) {
     val colors = InkTheme.colors
-    when (state) {
-        is AsyncLoadState.Idle, is AsyncLoadState.Loading -> {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = colors.ink, strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(loadingLabel, style = InkTheme.typography.subtitle)
-                }
-            }
-        }
-        is AsyncLoadState.Error -> {
-            InkEmptyState(
-                title = "Sin conexión con Radio Browser",
-                subtitle = state.message,
-                icon = Icons.Rounded.Radio,
-                actionLabel = "Reintentar",
-                onActionClick = onRetry
+    val pullState = rememberPullToRefreshState()
+    val isRefreshing = state is AsyncLoadState.Loading
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = pullState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = isRefreshing,
+                containerColor = colors.ink,
+                color = colors.paper,
+                modifier = Modifier.align(Alignment.TopCenter)
             )
-        }
-        is AsyncLoadState.Success -> {
-            if (state.data.isEmpty()) {
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        when (state) {
+            is AsyncLoadState.Idle, is AsyncLoadState.Loading -> {
+                InkListSkeleton(count = 7)
+            }
+            is AsyncLoadState.Error -> {
                 InkEmptyState(
-                    title = "Sin resultados",
-                    subtitle = emptySubtitle,
+                    title = "Sin conexión con Radio Browser",
+                    subtitle = state.message,
                     icon = Icons.Rounded.Radio,
-                    actionLabel = "Añadir URL manual",
-                    onActionClick = onAddCustom
+                    actionLabel = "Reintentar",
+                    onActionClick = onRefresh
                 )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item { InkSectionHeader(title = sectionTitle) }
-                    items(state.data, key = { it.stationUuid }) { station ->
-                        val isFav = station.stationUuid in favoriteIds
-                        val isActive = station.stationUuid == activeMediaId
-                        RadioStationCard(
-                            name = station.name,
-                            subtitle = buildRadioSubtitle(station.country, station.tags, station.codec, station.bitrate),
-                            artworkUrl = station.faviconUrl,
-                            isFavorite = isFav,
-                            isPlayingHere = isActive,
-                            onPlay = { onPlayPreview(station) },
-                            onToggleFavorite = { onToggleFavoritePreview(station) }
-                        )
+            }
+            is AsyncLoadState.Success -> {
+                if (state.data.isEmpty()) {
+                    InkEmptyState(
+                        title = "Sin resultados",
+                        subtitle = emptySubtitle,
+                        icon = Icons.Rounded.Radio,
+                        actionLabel = "Añadir URL manual",
+                        onActionClick = onAddCustom
+                    )
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item { InkSectionHeader(title = sectionTitle) }
+                        items(state.data, key = { it.stationUuid }) { station ->
+                            val isFav = station.stationUuid in favoriteIds
+                            val isActive = station.stationUuid == activeMediaId
+                            RadioStationCard(
+                                name = station.name,
+                                subtitle = buildRadioSubtitle(station.country, station.tags, station.codec, station.bitrate),
+                                artworkUrl = station.faviconUrl,
+                                isFavorite = isFav,
+                                isPlayingHere = isActive,
+                                onPlay = { onPlayPreview(station) },
+                                onToggleFavorite = { onToggleFavoritePreview(station) }
+                            )
+                        }
                     }
                 }
             }

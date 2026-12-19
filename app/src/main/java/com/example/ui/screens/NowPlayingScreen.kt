@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -128,6 +129,7 @@ fun NowPlayingScreen(
     onRetry: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleDownload: () -> Unit,
+    onExportCurrentPodcast: () -> Unit = {},
     onToggleRadioFavorite: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onSetSkipSilence: (Boolean) -> Unit,
@@ -364,7 +366,7 @@ fun NowPlayingScreen(
                                             lineHeight = 27.sp
                                         ),
                                         color = colors.ink,
-                                        maxLines = 2,
+                                        maxLines = if (prefs.fullEpisodeTitles) Int.MAX_VALUE else 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 } else {
@@ -376,7 +378,7 @@ fun NowPlayingScreen(
                                             lineHeight = 25.sp
                                         ),
                                         color = colors.ink,
-                                        maxLines = 2,
+                                        maxLines = if (prefs.fullEpisodeTitles) Int.MAX_VALUE else 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
@@ -443,14 +445,23 @@ fun NowPlayingScreen(
 
                             when (item.format) {
                                 MediaFormat.PODCAST -> {
-                                    InkIconButton(
-                                        icon = if (isCurrentEpisodeDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                        contentDescription = if (isCurrentEpisodeDownloaded) "Descargado offline (toca para borrar)" else "Descargar episodio offline",
-                                        inverted = isCurrentEpisodeDownloaded,
-                                        bordered = true,
-                                        onClick = onToggleDownload,
-                                        modifier = Modifier.testTag("player_download_btn")
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        InkIconButton(
+                                            icon = Icons.Rounded.IosShare,
+                                            contentDescription = "Exportar episodio como audio",
+                                            bordered = false,
+                                            onClick = onExportCurrentPodcast,
+                                            modifier = Modifier.testTag("player_export_btn")
+                                        )
+                                        InkIconButton(
+                                            icon = if (isCurrentEpisodeDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                            contentDescription = if (isCurrentEpisodeDownloaded) "Descargado offline (toca para borrar)" else "Descargar episodio offline",
+                                            inverted = isCurrentEpisodeDownloaded,
+                                            bordered = true,
+                                            onClick = onToggleDownload,
+                                            modifier = Modifier.testTag("player_download_btn")
+                                        )
+                                    }
                                 }
                                 MediaFormat.RADIO -> {
                                     InkIconButton(

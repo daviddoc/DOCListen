@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
@@ -41,6 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -360,6 +365,7 @@ fun InkListRow(
     leadingIcon: ImageVector? = null,
     enabled: Boolean = true,
     accentBar: Boolean = false,
+    titleMaxLines: Int = 2,
     horizontalPadding: Dp = InkTheme.spacing.screenHorizontal,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null
@@ -430,7 +436,7 @@ fun InkListRow(
                 text = title,
                 style = InkTheme.typography.title,
                 color = titleColor,
-                maxLines = 2,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -715,6 +721,178 @@ fun InkFilterChip(
 }
 
 @Composable
+fun InkUnderlineTabs(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val colors = InkTheme.colors
+    val spacing = InkTheme.spacing
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex in tabs.indices) {
+            listState.animateScrollToItem(selectedIndex)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = spacing.screenHorizontal, end = if (trailing != null) (spacing.screenHorizontal - 8.dp).coerceAtLeast(8.dp) else spacing.screenHorizontal),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LazyRow(
+                state = listState,
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(tabs) { index, label ->
+                    val selected = index == selectedIndex
+                    Column(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable { onSelect(index) }
+                            .padding(vertical = 8.dp)
+                            .testTag("ink_tab_$index"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = InkTheme.typography.body.copy(
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                            ),
+                            color = if (selected) colors.ink else colors.inkMuted,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(if (selected) 26.dp else 0.dp)
+                                .height(2.5.dp)
+                                .background(if (selected) colors.ink else Color.Transparent)
+                        )
+                    }
+                }
+            }
+            if (trailing != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                trailing()
+            }
+        }
+        InkHairlineDivider()
+    }
+}
+
+@Composable
+fun InkSourceSelector(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    prefixLabel: String? = null
+) {
+    val colors = InkTheme.colors
+    val spacing = InkTheme.spacing
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = spacing.screenHorizontal, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!prefixLabel.isNullOrBlank()) {
+            item {
+                Text(
+                    text = prefixLabel.uppercase(Locale.getDefault()),
+                    style = InkTheme.typography.badge,
+                    color = colors.inkMuted,
+                    modifier = Modifier.padding(end = 4.dp)
+                )
+            }
+        }
+        itemsIndexed(options) { index, label ->
+            val selected = index == selectedIndex
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable { onSelect(index) }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("ink_source_$index")
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(colors.ink, CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                Text(
+                    text = label,
+                    style = InkTheme.typography.caption.copy(
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                    ),
+                    color = if (selected) colors.ink else colors.inkMuted,
+                    maxLines = 1
+                )
+                if (index < options.lastIndex) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "/",
+                        style = InkTheme.typography.caption,
+                        color = colors.hairline
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InkCompactTag(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = InkTheme.colors
+    val shape = InkTheme.shapes.badge(roundedRadius = 6.dp)
+
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minHeight = 32.dp)
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier.background(colors.ink, shape)
+                } else {
+                    Modifier.background(colors.ink.copy(alpha = 0.08f), shape)
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = InkTheme.typography.caption.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) colors.paper else colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 fun InkSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
@@ -725,28 +903,34 @@ fun InkSearchBar(
 ) {
     val colors = InkTheme.colors
     val shape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 50.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
-            .background(colors.paper, shape)
-            .border(InkTheme.spacing.strokeStrong, colors.borderStrong, shape)
+            .background(colors.ink.copy(alpha = if (isFocused) 0.03f else 0.06f), shape)
+            .border(
+                width = if (isFocused) InkTheme.spacing.strokeStrong else InkTheme.spacing.strokeDefault,
+                color = if (isFocused) colors.borderStrong else colors.hairline,
+                shape = shape
+            )
             .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
-            tint = colors.inkSecondary,
-            modifier = Modifier.size(20.dp)
+            tint = if (isFocused) colors.ink else colors.inkMuted,
+            modifier = Modifier.size(19.dp)
         )
         Spacer(modifier = Modifier.width(10.dp))
         Box(
             modifier = Modifier
                 .weight(1f)
-                .padding(vertical = 12.dp),
+                .padding(vertical = 11.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             if (query.isEmpty()) {
@@ -762,6 +946,7 @@ fun InkSearchBar(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
+                interactionSource = interactionSource,
                 textStyle = InkTheme.typography.body.copy(color = colors.ink),
                 cursorBrush = SolidColor(colors.ink),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

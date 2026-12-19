@@ -13,10 +13,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,13 +38,17 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Scaffold
@@ -58,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,6 +79,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.documentfile.provider.DocumentFile
+import com.example.data.local.EpisodeEntity
 import com.example.data.model.InkFontChoice
 import com.example.data.model.ThemeMode
 import com.example.designsystem.InkBadge
@@ -75,7 +88,9 @@ import com.example.designsystem.InkDesignTheme
 import com.example.designsystem.InkDialog
 import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
+import com.example.designsystem.InkOutlinedButton
 import com.example.designsystem.InkPageHeader
+import com.example.designsystem.InkPrimaryButton
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkTheme
 import com.example.ui.components.InkBottomNavigationBar
@@ -211,11 +226,14 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
 
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showAddPodcastRssDialog by rememberSaveable { mutableStateOf(false) }
+    var episodeToExport by remember { mutableStateOf<EpisodeEntity?>(null) }
+    var pendingExportAfterFolderPick by remember { mutableStateOf<EpisodeEntity?>(null) }
 
-    // Auto-dismiss editorial status banner
+    // Auto-dismiss editorial status banner (longer window when Undo is available)
     LaunchedEffect(statusBanner) {
-        if (statusBanner != null) {
-            delay(3600L)
+        val current = statusBanner
+        if (current != null) {
+            delay(if (current.onUndo != null) 5200L else 3600L)
             vm.clearStatusBanner()
         }
     }
@@ -271,6 +289,30 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importJsonBackup(uri)
+    }
+
+    val exportFolderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val folderName = DocumentFile.fromTreeUri(context, uri)?.name
+                ?.takeIf { it.isNotBlank() }
+                ?: "Carpeta personalizada"
+            vm.setPodcastExportFolder(uri, folderName)
+            val queuedEpisode = pendingExportAfterFolderPick
+            if (queuedEpisode != null) {
+                pendingExportAfterFolderPick = null
+                vm.exportEpisodeToCustomFolder(queuedEpisode, uri)
+            }
+        } else {
+            pendingExportAfterFolderPick = null
+        }
     }
 
     val activeRootTab = RootTab.entries.firstOrNull { it.route == currentRoute }
@@ -376,7 +418,8 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                         onExpand = { showNowPlaying = true },
                                         onTogglePlayPause = { vm.engine.togglePlayPause() },
                                         onFastForward = { vm.engine.fastForward() },
-                                        onSwipePause = { vm.engine.pause() }
+                                        onSwipePause = { vm.engine.pause() },
+                                        onDismiss = { vm.engine.stopAndDismiss() }
                                     )
                                 }
                                 if (showBottomNav) {
@@ -412,6 +455,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     queueItems = queueItems,
                                     inboxEpisodes = inboxEpisodes,
                                     summary = summary,
+                                    fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     onPlayEpisode = { vm.playEpisode(it) },
                                     onOpenAudiobook = openAudiobookDetail,
                                     onPlayRadio = { vm.playRadioEntity(it) },
@@ -449,6 +493,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     selectedDirectory = selectedPodcastDirectory,
                                     inboxSwipeRightAction = prefs.inboxSwipeRightAction,
                                     inboxSwipeLeftAction = prefs.inboxSwipeLeftAction,
+                                    fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     subscriptions = subscribedPodcasts,
                                     inboxEpisodes = inboxEpisodes,
                                     downloadedEpisodes = downloadedEpisodes,
@@ -463,6 +508,8 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onEnqueueEpisode = { ep, next -> vm.enqueueEpisode(ep, next) },
                                     onDownloadEpisode = { vm.downloadEpisode(it) },
                                     onDeleteDownload = { vm.deleteEpisodeDownload(it) },
+                                    onExportEpisode = { episodeToExport = it },
+                                    onToggleEpisodePlayed = { ep -> vm.markEpisodePlayed(ep.guid, !ep.isPlayed) },
                                     onArchiveInbox = { vm.archiveInboxEpisode(it) }
                                 )
                             }
@@ -496,11 +543,14 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     podcast = podcast,
                                     episodes = episodes,
                                     activeMediaId = playbackState.currentItem?.mediaId,
+                                    fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     onBack = { navController.popBackStack() },
                                     onPlayEpisode = { vm.playEpisode(it) },
                                     onEnqueueEpisode = { ep, next -> vm.enqueueEpisode(ep, next) },
                                     onDownloadEpisode = { vm.downloadEpisode(it) },
                                     onDeleteDownload = { vm.deleteEpisodeDownload(it) },
+                                    onExportEpisode = { episodeToExport = it },
+                                    onToggleEpisodePlayed = { ep -> vm.markEpisodePlayed(ep.guid, !ep.isPlayed) },
                                     onUpdateSettings = { sp, skip, autoDl, autoQ ->
                                         vm.updatePodcastSettings(feedUrl, sp, skip, autoDl, autoQ)
                                     },
@@ -534,6 +584,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                 QueueScreen(
                                     queueItems = queueItems,
                                     currentSpeed = playbackState.speed,
+                                    fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     onBack = { navController.popBackStack() },
                                     onPlayItem = {
                                         vm.playQueueItem(it)
@@ -590,6 +641,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onSetFormatSpeed = { format, sp -> vm.setSpeedForFormat(format, sp) },
                                     onSetFormatSkipSilence = { format, en -> vm.setSkipSilenceForFormat(format, en) },
                                     onSetFormatVoiceBoost = { format, en -> vm.setVoiceBoostForFormat(format, en) },
+                                    onSetFullEpisodeTitles = { vm.setFullEpisodeTitles(it) },
+                                    onPickExportFolder = {
+                                        pendingExportAfterFolderPick = null
+                                        exportFolderPickerLauncher.launch(null)
+                                    },
+                                    onResetExportFolder = { vm.clearPodcastExportFolder() },
                                     onImportOpml = { opmlImportLauncher.launch(arrayOf("*/*")) },
                                     onExportOpml = { opmlExportLauncher.launch("doclisten_podcasts.opml") },
                                     onExportJsonBackup = { jsonBackupExportLauncher.launch("doclisten_backup.json") },
@@ -603,11 +660,17 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
             }
         }
 
-        // Full-Screen Now Playing Sheet Overlay
+        // Full-Screen Now Playing Sheet Overlay with fluid vertical slide motion
         AnimatedVisibility(
             visible = showNowPlaying,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = slideInVertically(
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                initialOffsetY = { it / 3 }
+            ) + fadeIn(),
+            exit = slideOutVertically(
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                targetOffsetY = { it / 3 }
+            ) + fadeOut()
         ) {
             val activeId = playbackState.currentItem?.mediaId.orEmpty()
             val itemBookmarks by vm.observeBookmarks(activeId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -638,6 +701,13 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 onRetry = { vm.engine.retryCurrent() },
                 onSeekTo = { vm.engine.seekTo(it) },
                 onToggleDownload = { vm.toggleCurrentEpisodeDownload() },
+                onExportCurrentPodcast = {
+                    if (activeId.isNotBlank()) {
+                        vm.findEpisodeForExport(activeId) { ep ->
+                            if (ep != null) episodeToExport = ep
+                        }
+                    }
+                },
                 onToggleRadioFavorite = { vm.toggleCurrentRadioFavorite() },
                 onSetSpeed = { vm.engine.setSpeed(it) },
                 onSetSkipSilence = { vm.engine.setSkipSilence(it) },
@@ -655,7 +725,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
             )
         }
 
-        // Monochrome Editorial Status Toast Banner
+        // Monochrome Editorial Status Toast Banner (with optional Undo action)
         AnimatedVisibility(
             visible = statusBanner != null,
             enter = fadeIn(),
@@ -663,30 +733,59 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            val shape = InkTheme.shapes.control()
-            Row(
-                modifier = Modifier
-                    .clip(shape)
-                    .background(InkTheme.colors.ink, shape)
-                    .border(InkTheme.spacing.strokeStrong, InkTheme.colors.paper, shape)
-                    .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = statusBanner.orEmpty(),
-                    style = InkTheme.typography.button,
-                    color = InkTheme.colors.paper,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                InkIconButton(
-                    icon = Icons.Rounded.Close,
-                    contentDescription = "Cerrar aviso",
-                    bordered = false,
-                    inverted = true,
-                    onClick = { vm.clearStatusBanner() }
-                )
+            val banner = statusBanner
+            if (banner != null) {
+                val shape = InkTheme.shapes.control()
+                val undoShape = InkTheme.shapes.badge(roundedRadius = 6.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(shape)
+                        .background(InkTheme.colors.ink, shape)
+                        .border(InkTheme.spacing.strokeStrong, InkTheme.colors.paper, shape)
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = banner.text,
+                        style = InkTheme.typography.button,
+                        color = InkTheme.colors.paper,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!banner.undoLabel.isNullOrBlank() && banner.onUndo != null) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clickable { banner.onUndo.invoke() }
+                                .testTag("status_banner_undo_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(undoShape)
+                                    .background(InkTheme.colors.paper, undoShape)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = banner.undoLabel.uppercase(),
+                                    style = InkTheme.typography.badge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = InkTheme.colors.ink,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    InkIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Cerrar aviso",
+                        bordered = false,
+                        inverted = true,
+                        onClick = { vm.clearStatusBanner() }
+                    )
+                }
             }
         }
 
@@ -747,6 +846,85 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                     onQueryChange = { rssUrl = it },
                     placeholder = "https://ejemplo.com/feed.xml"
                 )
+            }
+        }
+
+        // Podcast Episode Audio Export Dialog (Automatic Music/DOCListen or Custom Folder)
+        val exportEp = episodeToExport
+        if (exportEp != null) {
+            val savedFolderUri = prefs.podcastExportFolderUri
+            val savedFolderName = prefs.podcastExportFolderName.ifBlank { "Carpeta elegida" }
+            InkDialog(
+                title = "Exportar archivo de audio",
+                onDismissRequest = { episodeToExport = null },
+                dismissText = "Cerrar"
+            ) {
+                Text(
+                    text = exportEp.title,
+                    style = InkTheme.typography.body,
+                    maxLines = 2
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (exportEp.localFilePath != null) {
+                        "Se copiará el archivo offline directamente al almacenamiento del dispositivo."
+                    } else {
+                        "Se descargará y guardará como archivo de audio reproducible en cualquier app."
+                    },
+                    style = InkTheme.typography.caption,
+                    color = InkTheme.colors.inkMuted
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                InkPrimaryButton(
+                    text = "Automática (Música/DOCListen)",
+                    icon = Icons.Rounded.MusicNote,
+                    onClick = {
+                        episodeToExport = null
+                        vm.exportEpisodeAuto(exportEp)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_audio_auto_btn")
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                if (savedFolderUri.isNotBlank()) {
+                    InkOutlinedButton(
+                        text = "Guardar en $savedFolderName",
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = {
+                            episodeToExport = null
+                            vm.exportEpisodeToCustomFolder(exportEp, Uri.parse(savedFolderUri))
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_audio_saved_folder_btn")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    InkOutlinedButton(
+                        text = "Elegir otra carpeta...",
+                        onClick = {
+                            pendingExportAfterFolderPick = exportEp
+                            episodeToExport = null
+                            exportFolderPickerLauncher.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_audio_change_folder_btn")
+                    )
+                } else {
+                    InkOutlinedButton(
+                        text = "Elegir carpeta en el dispositivo...",
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = {
+                            pendingExportAfterFolderPick = exportEp
+                            episodeToExport = null
+                            exportFolderPickerLauncher.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_audio_pick_folder_btn")
+                    )
+                }
             }
         }
     }

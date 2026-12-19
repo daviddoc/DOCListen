@@ -59,6 +59,12 @@ data class UnifiedSearchState(
     val remoteBooks: List<LibriVoxBookPreview> = emptyList()
 )
 
+data class StatusBannerMessage(
+    val text: String,
+    val undoLabel: String? = null,
+    val onUndo: (() -> Unit)? = null
+)
+
 class DOCListenViewModel(
     private val container: DOCListenContainer
 ) : ViewModel() {
@@ -126,8 +132,8 @@ class DOCListenViewModel(
     private val _searchState = MutableStateFlow(UnifiedSearchState())
     val searchState: StateFlow<UnifiedSearchState> = _searchState.asStateFlow()
 
-    private val _statusBanner = MutableStateFlow<String?>(null)
-    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+    private val _statusBanner = MutableStateFlow<StatusBannerMessage?>(null)
+    val statusBanner: StateFlow<StatusBannerMessage?> = _statusBanner.asStateFlow()
 
     private val _opmlImportCandidates = MutableStateFlow<List<OpmlFeedEntry>?>(null)
     val opmlImportCandidates: StateFlow<List<OpmlFeedEntry>?> = _opmlImportCandidates.asStateFlow()
@@ -146,8 +152,8 @@ class DOCListenViewModel(
         _statusBanner.value = null
     }
 
-    fun showStatus(msg: String) {
-        _statusBanner.value = msg
+    fun showStatus(msg: String, undoLabel: String? = null, onUndo: (() -> Unit)? = null) {
+        _statusBanner.value = StatusBannerMessage(text = msg, undoLabel = undoLabel, onUndo = onUndo)
     }
 
     // --- Detail Observers ---
@@ -349,7 +355,19 @@ class DOCListenViewModel(
     }
 
     fun archiveInboxEpisode(guid: String) {
-        viewModelScope.launch { repo.archiveFromInbox(guid) }
+        viewModelScope.launch {
+            repo.archiveFromInbox(guid)
+            showStatus(
+                msg = "Archivado de la bandeja",
+                undoLabel = "Deshacer",
+                onUndo = {
+                    viewModelScope.launch {
+                        repo.unarchiveFromInbox(guid)
+                        clearStatusBanner()
+                    }
+                }
+            )
+        }
     }
 
     fun toggleEpisodeFavorite(episode: EpisodeEntity) {
@@ -434,7 +452,24 @@ class DOCListenViewModel(
     }
 
     fun removeFromQueue(mediaId: String) {
-        viewModelScope.launch { repo.removeFromQueue(mediaId) }
+        viewModelScope.launch {
+            val snapshot = repo.getQueueSnapshot()
+            val index = snapshot.indexOfFirst { it.mediaId == mediaId }
+            val removed = snapshot.getOrNull(index)
+            repo.removeFromQueue(mediaId)
+            if (removed != null) {
+                showStatus(
+                    msg = "Quitado de la cola",
+                    undoLabel = "Deshacer",
+                    onUndo = {
+                        viewModelScope.launch {
+                            repo.restoreQueueItem(removed, index)
+                            clearStatusBanner()
+                        }
+                    }
+                )
+            }
+        }
     }
 
     fun moveQueueItem(from: Int, to: Int) {
@@ -443,8 +478,22 @@ class DOCListenViewModel(
 
     fun clearQueue() {
         viewModelScope.launch {
+            val previous = repo.getQueueSnapshot()
             repo.clearQueue()
-            showStatus("Cola vaciada")
+            if (previous.isNotEmpty()) {
+                showStatus(
+                    msg = "Cola vaciada",
+                    undoLabel = "Deshacer",
+                    onUndo = {
+                        viewModelScope.launch {
+                            repo.restoreQueue(previous)
+                            clearStatusBanner()
+                        }
+                    }
+                )
+            } else {
+                showStatus("Cola vaciada")
+            }
         }
     }
 
@@ -603,6 +652,48 @@ class DOCListenViewModel(
     }
     fun setVoiceBoostForFormat(format: MediaFormat, enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setVoiceBoostForFormat(format, enabled)
+    }
+    fun setFullEpisodeTitles(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setFullEpisodeTitles(enabled)
+    }
+
+    // --- Export Podcast Episode to Audio File ---
+    fun setPodcastExportFolder(treeUri: Uri, displayName: String) = viewModelScope.launch {
+        prefsRepo.setPodcastExportFolder(treeUri.toString(), displayName)
+        showStatus("Carpeta de exportación guardada: $displayName")
+    }
+
+    fun clearPodcastExportFolder() = viewModelScope.launch {
+        prefsRepo.setPodcastExportFolder("", "")
+        showStatus("Exportación restablecida a Música/DOCListen")
+    }
+
+    fun exportEpisodeAuto(episode: EpisodeEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Exportando audio a Música/DOCListen...")
+            repo.exportEpisodeToAutomaticFolder(episode)
+                .onSuccess { msg -> showStatus(msg) }
+                .onFailure { e -> showStatus("Error al exportar: ${e.message ?: "No se pudo guardar"}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportEpisodeToCustomFolder(episode: EpisodeEntity, treeUri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Exportando archivo de audio...")
+            repo.exportEpisodeToCustomFolder(episode, treeUri)
+                .onSuccess { msg -> showStatus(msg) }
+                .onFailure { e -> showStatus("Error al exportar: ${e.message ?: "Sin permisos de carpeta"}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun findEpisodeForExport(guid: String, onFound: (EpisodeEntity?) -> Unit) {
+        viewModelScope.launch {
+            onFound(repo.getEpisodeByGuid(guid))
+        }
     }
 
     companion object {

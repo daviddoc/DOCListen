@@ -57,6 +57,9 @@ class PreferencesRepository(private val context: Context) {
         val MINI_PLAYER_SWIPE = booleanPreferencesKey("mini_player_horizontal_swipe")
         val INBOX_SWIPE_RIGHT = stringPreferencesKey("inbox_swipe_right_action")
         val INBOX_SWIPE_LEFT = stringPreferencesKey("inbox_swipe_left_action")
+        val FULL_EPISODE_TITLES = booleanPreferencesKey("full_episode_titles")
+        val EXPORT_FOLDER_URI = stringPreferencesKey("podcast_export_folder_uri")
+        val EXPORT_FOLDER_NAME = stringPreferencesKey("podcast_export_folder_name")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.docListenDataStore.data.map { prefs ->
@@ -94,7 +97,10 @@ class PreferencesRepository(private val context: Context) {
             swipeDownToMinimizePlayer = prefs[Keys.SWIPE_DOWN_PLAYER] ?: true,
             miniPlayerHorizontalSwipe = prefs[Keys.MINI_PLAYER_SWIPE] ?: true,
             inboxSwipeRightAction = prefs[Keys.INBOX_SWIPE_RIGHT]?.let { runCatching { InboxSwipeAction.valueOf(it) }.getOrNull() } ?: InboxSwipeAction.QUEUE,
-            inboxSwipeLeftAction = prefs[Keys.INBOX_SWIPE_LEFT]?.let { runCatching { InboxSwipeAction.valueOf(it) }.getOrNull() } ?: InboxSwipeAction.ARCHIVE
+            inboxSwipeLeftAction = prefs[Keys.INBOX_SWIPE_LEFT]?.let { runCatching { InboxSwipeAction.valueOf(it) }.getOrNull() } ?: InboxSwipeAction.ARCHIVE,
+            fullEpisodeTitles = prefs[Keys.FULL_EPISODE_TITLES] ?: false,
+            podcastExportFolderUri = prefs[Keys.EXPORT_FOLDER_URI] ?: "",
+            podcastExportFolderName = prefs[Keys.EXPORT_FOLDER_NAME] ?: ""
         )
     }
 
@@ -224,5 +230,16 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setInboxSwipeLeftAction(action: InboxSwipeAction) {
         context.docListenDataStore.edit { it[Keys.INBOX_SWIPE_LEFT] = action.name }
+    }
+
+    suspend fun setFullEpisodeTitles(enabled: Boolean) {
+        context.docListenDataStore.edit { it[Keys.FULL_EPISODE_TITLES] = enabled }
+    }
+
+    suspend fun setPodcastExportFolder(uri: String, displayName: String) {
+        context.docListenDataStore.edit {
+            it[Keys.EXPORT_FOLDER_URI] = uri
+            it[Keys.EXPORT_FOLDER_NAME] = displayName
+        }
     }
 }

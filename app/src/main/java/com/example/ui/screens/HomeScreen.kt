@@ -57,6 +57,7 @@ fun HomeScreen(
     queueItems: List<QueueItemEntity>,
     inboxEpisodes: List<EpisodeEntity>,
     summary: ListeningSummary,
+    fullEpisodeTitles: Boolean = false,
     onPlayEpisode: (EpisodeEntity) -> Unit,
     onOpenAudiobook: (String) -> Unit,
     onPlayRadio: (RadioStationEntity) -> Unit,
@@ -187,7 +188,7 @@ fun HomeScreen(
                                 Text(
                                     text = ep.title,
                                     style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
-                                    maxLines = 2,
+                                    maxLines = if (fullEpisodeTitles) Int.MAX_VALUE else 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
@@ -296,6 +297,7 @@ fun HomeScreen(
                     title = q.title,
                     subtitle = "${q.subtitle} • ${formatDurationMs(q.durationMs)}",
                     leadingIcon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    titleMaxLines = if (fullEpisodeTitles) Int.MAX_VALUE else 2,
                     onClick = { onPlayQueueItem(q) }
                 )
             }
@@ -323,6 +325,7 @@ fun HomeScreen(
                     title = ep.title,
                     subtitle = "${ep.podcastTitle} • ${formatDurationMs(ep.durationMs)}",
                     leadingIcon = Icons.Rounded.Podcasts,
+                    titleMaxLines = if (fullEpisodeTitles) Int.MAX_VALUE else 2,
                     onClick = { onPlayEpisode(ep) }
                 )
             }
