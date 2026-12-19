@@ -3,9 +3,11 @@ package com.example
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,11 +24,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,6 +141,23 @@ private fun DOCListenRoot(vm: DOCListenViewModel) {
         ThemeMode.DARK -> true
     }
 
+    val activity = context as? ComponentActivity
+    DisposableEffect(darkTheme) {
+        activity?.enableEdgeToEdge(
+            statusBarStyle = if (darkTheme) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            },
+            navigationBarStyle = if (darkTheme) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+        )
+        onDispose {}
+    }
+
     val selectedFont = remember(prefs.fontChoice) {
         when (prefs.fontChoice) {
             InkFontChoice.PUBLIC_SANS -> FontFamily(Font(R.font.publicsans))
@@ -174,6 +196,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     val queueItems by vm.queueItems.collectAsStateWithLifecycle()
     val allBookmarks by vm.allBookmarks.collectAsStateWithLifecycle()
     val summary by vm.listeningSummary.collectAsStateWithLifecycle()
+    val spainRadios by vm.spainRadios.collectAsStateWithLifecycle()
     val radioDiscovery by vm.radioDiscovery.collectAsStateWithLifecycle()
     val podcastDiscovery by vm.podcastDiscovery.collectAsStateWithLifecycle()
     val libriVoxDiscovery by vm.libriVoxDiscovery.collectAsStateWithLifecycle()
@@ -282,7 +305,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                     modifier = Modifier.weight(1f).fillMaxSize(),
                     containerColor = InkTheme.colors.paper,
                     contentColor = InkTheme.colors.ink,
-                    contentWindowInsets = WindowInsets.safeDrawing,
+                    contentWindowInsets = WindowInsets.navigationBars,
                     topBar = {
                         if (isRootDestination) {
                             Column {
@@ -323,9 +346,16 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                         }
                     },
                     bottomBar = {
-                        if (isRootDestination) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                if (playbackState.currentItem != null) {
+                        val showBottomNav = isRootDestination && !useRail
+                        val showMini = playbackState.currentItem != null
+                        if (showBottomNav || showMini) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(InkTheme.colors.paper)
+                                    .then(if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier)
+                            ) {
+                                if (showMini) {
                                     InkMiniPlayer(
                                         state = playbackState,
                                         onExpand = { showNowPlaying = true },
@@ -333,7 +363,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                         onFastForward = { vm.engine.fastForward() }
                                     )
                                 }
-                                if (!useRail) {
+                                if (showBottomNav) {
                                     InkBottomNavigationBar(
                                         currentTab = activeRootTab ?: RootTab.HOME,
                                         onSelectTab = navigateToTab
@@ -346,7 +376,8 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding),
+                            .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         NavHost(
@@ -379,10 +410,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
 
                             composable(RootTab.RADIO.route) {
                                 RadioScreen(
+                                    spainState = spainRadios,
                                     discoveryState = radioDiscovery,
                                     favorites = favoriteRadios,
                                     recent = recentRadios,
                                     activeMediaId = playbackState.currentItem?.mediaId,
+                                    onSearchSpain = { q, tag -> vm.loadSpainRadios(q, tag) },
                                     onSearch = { q, tag, cc -> vm.searchRadios(q, tag, cc) },
                                     onLoadTop = { vm.loadTopRadios() },
                                     onPlayPreview = { vm.playRadio(it) },
@@ -543,17 +576,30 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
         ) {
             val activeId = playbackState.currentItem?.mediaId.orEmpty()
             val itemBookmarks by vm.observeBookmarks(activeId).collectAsStateWithLifecycle(initialValue = emptyList())
+            val isEpisodeDownloaded = remember(downloadedEpisodes, activeId) {
+                downloadedEpisodes.any { it.guid == activeId }
+            }
+            val isRadioFav = remember(favoriteRadios, activeId) {
+                favoriteRadios.any { it.stationUuid == activeId }
+            }
             NowPlayingScreen(
                 playbackState = playbackState,
                 sleepState = sleepTimerState,
                 prefs = prefs,
                 bookmarks = itemBookmarks,
                 queueItems = queueItems,
+                isCurrentEpisodeDownloaded = isEpisodeDownloaded,
+                isCurrentRadioFavorite = isRadioFav,
                 onClose = { showNowPlaying = false },
                 onTogglePlayPause = { vm.engine.togglePlayPause() },
+                onPrevious = { vm.engine.previousTrackOrChapter() },
+                onNext = { vm.engine.nextTrackOrChapter() },
                 onRewind = { vm.engine.rewind() },
                 onForward = { vm.engine.fastForward() },
+                onRetry = { vm.engine.retryCurrent() },
                 onSeekTo = { vm.engine.seekTo(it) },
+                onToggleDownload = { vm.toggleCurrentEpisodeDownload() },
+                onToggleRadioFavorite = { vm.toggleCurrentRadioFavorite() },
                 onSetSpeed = { vm.engine.setSpeed(it) },
                 onSetSkipSilence = { vm.engine.setSkipSilence(it) },
                 onSetVoiceBoost = { vm.engine.setVoiceBoost(it) },

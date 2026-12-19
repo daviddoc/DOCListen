@@ -229,10 +229,21 @@ class AudioEngineController(
     }
 
     private fun startPlayable(item: PlayableAudio, chapterIndex: Int) {
-        val action = {
+        val action: () -> Unit = action@{
             val mc = controller
             if (mc != null) {
                 val effectiveUri = resolveMediaUri(item)
+                if (effectiveUri == Uri.EMPTY) {
+                    _playbackState.update {
+                        it.copy(
+                            currentItem = item,
+                            isPlaying = false,
+                            isBuffering = false,
+                            errorMessage = "Este episodio no tiene una URL de audio válida."
+                        )
+                    }
+                    return@action
+                }
                 val mediaMetadata = MediaMetadata.Builder()
                     .setTitle(item.title)
                     .setArtist(item.subtitle)
@@ -374,6 +385,75 @@ class AudioEngineController(
         scope.launch { prefsRepo.setVoiceBoost(enabled) }
     }
 
+    fun previousTrackOrChapter() {
+        val state = _playbackState.value
+        val item = state.currentItem ?: return
+        if (item.format == MediaFormat.RADIO) return
+
+        // For audiobooks with multiple chapters, jump to previous chapter if near start, else restart chapter
+        if (item.format == MediaFormat.AUDIOBOOK && currentAudiobookChapters.isNotEmpty()) {
+            if (state.positionMs > 5_000L) {
+                seekTo(0L)
+            } else {
+                val prevIdx = (state.currentChapterIndex - 1).coerceAtLeast(0)
+                if (prevIdx != state.currentChapterIndex) {
+                    selectChapter(state.chapters[prevIdx])
+                } else {
+                    seekTo(0L)
+                }
+            }
+            return
+        }
+
+        // For podcasts with chapters, jump to previous chapter; otherwise restart from 0
+        val chapters = state.chapters
+        if (chapters.isNotEmpty()) {
+            val prevChapter = chapters.lastOrNull { it.startMs < (state.positionMs - 4_000L) }
+            if (prevChapter != null) {
+                seekTo(prevChapter.startMs)
+                return
+            }
+        }
+        seekTo(0L)
+    }
+
+    fun nextTrackOrChapter() {
+        val state = _playbackState.value
+        val item = state.currentItem ?: return
+        if (item.format == MediaFormat.RADIO) return
+
+        if (item.format == MediaFormat.AUDIOBOOK && currentAudiobookChapters.isNotEmpty()) {
+            val nextIdx = state.currentChapterIndex + 1
+            if (nextIdx in currentAudiobookChapters.indices) {
+                selectChapter(state.chapters[nextIdx])
+                return
+            }
+        }
+
+        val chapters = state.chapters
+        if (chapters.isNotEmpty()) {
+            val nextChapter = chapters.firstOrNull { it.startMs > state.positionMs + 1_000L }
+            if (nextChapter != null) {
+                seekTo(nextChapter.startMs)
+                return
+            }
+        }
+
+        // Otherwise advance to next item in queue if available
+        scope.launch {
+            val next = repository.popNextInQueue(item.mediaId)
+            if (next != null) {
+                playPlayable(next)
+            }
+        }
+    }
+
+    fun retryCurrent() {
+        val state = _playbackState.value
+        val item = state.currentItem ?: return
+        startPlayable(item.copy(positionMs = state.positionMs), chapterIndex = state.currentChapterIndex)
+    }
+
     fun clearError() {
         _playbackState.update { it.copy(errorMessage = null) }
     }
@@ -468,14 +548,16 @@ class AudioEngineController(
     }
 
     private fun resolveMediaUri(item: PlayableAudio): Uri {
-        val local = item.localFilePath
+        val local = item.localFilePath?.trim()
         if (!local.isNullOrBlank()) {
             if (local.startsWith("content://") || local.startsWith("file://")) {
                 return Uri.parse(local)
             }
             val f = File(local)
-            if (f.exists()) return Uri.fromFile(f)
+            if (f.exists() && f.length() > 0L) return Uri.fromFile(f)
         }
-        return Uri.parse(item.streamUrl)
+        val cleanStream = item.streamUrl.trim()
+        if (cleanStream.isBlank()) return Uri.EMPTY
+        return Uri.parse(cleanStream)
     }
 }

@@ -14,13 +14,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -106,14 +108,15 @@ fun InkScreenScaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = InkTheme.colors.paper,
         contentColor = InkTheme.colors.ink,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets.navigationBars,
         topBar = topBar,
         bottomBar = bottomBar
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             content(
@@ -131,7 +134,7 @@ fun InkPageHeader(
     modifier: Modifier = Modifier,
     onBackClick: (() -> Unit)? = null,
     backContentDescription: String = "Volver",
-    applyStatusBarPadding: Boolean = false,
+    applyStatusBarPadding: Boolean = true,
     trailing: (@Composable RowScope.() -> Unit)? = null
 ) {
     val colors = InkTheme.colors
@@ -141,7 +144,14 @@ fun InkPageHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+            .background(colors.paper)
+            .then(
+                if (applyStatusBarPadding) {
+                    Modifier.statusBarsPadding().displayCutoutPadding()
+                } else {
+                    Modifier
+                }
+            )
             .padding(
                 start = if (onBackClick != null) (spacing.screenHorizontal - 12.dp).coerceAtLeast(8.dp) else spacing.screenHorizontal,
                 end = spacing.screenHorizontal,

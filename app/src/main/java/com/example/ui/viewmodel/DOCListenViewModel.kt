@@ -98,6 +98,9 @@ class DOCListenViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningSummary())
 
     // --- Remote Discovery States ---
+    private val _spainRadios = MutableStateFlow<AsyncLoadState<List<RadioStationPreview>>>(AsyncLoadState.Idle)
+    val spainRadios: StateFlow<AsyncLoadState<List<RadioStationPreview>>> = _spainRadios.asStateFlow()
+
     private val _radioDiscovery = MutableStateFlow<AsyncLoadState<List<RadioStationPreview>>>(AsyncLoadState.Idle)
     val radioDiscovery: StateFlow<AsyncLoadState<List<RadioStationPreview>>> = _radioDiscovery.asStateFlow()
 
@@ -120,6 +123,7 @@ class DOCListenViewModel(
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
     init {
+        loadSpainRadios()
         loadTopRadios()
         searchPodcasts("tecnología ciencia historia")
         loadLibriVoxCatalog("")
@@ -141,6 +145,15 @@ class DOCListenViewModel(
     fun observeBookmarks(mediaId: String): Flow<List<BookmarkEntity>> = repo.observeBookmarksForMedia(mediaId)
 
     // --- Radio Actions ---
+    fun loadSpainRadios(query: String = "", tag: String = "") {
+        viewModelScope.launch {
+            _spainRadios.value = AsyncLoadState.Loading
+            runCatching { repo.searchRadios(query = query, tag = tag, countryCode = "ES") }
+                .onSuccess { _spainRadios.value = AsyncLoadState.Success(it) }
+                .onFailure { _spainRadios.value = AsyncLoadState.Error("No se pudieron cargar las emisoras de España.") }
+        }
+    }
+
     fun loadTopRadios() {
         viewModelScope.launch {
             _radioDiscovery.value = AsyncLoadState.Loading
@@ -156,6 +169,53 @@ class DOCListenViewModel(
             runCatching { repo.searchRadios(query = query, tag = tag, countryCode = countryCode) }
                 .onSuccess { _radioDiscovery.value = AsyncLoadState.Success(it) }
                 .onFailure { _radioDiscovery.value = AsyncLoadState.Error("Error al buscar emisoras en Radio Browser.") }
+        }
+    }
+
+    fun toggleCurrentRadioFavorite() {
+        val item = playbackState.value.currentItem ?: return
+        if (item.format != MediaFormat.RADIO) return
+        viewModelScope.launch {
+            repo.toggleRadioFavorite(
+                RadioStationPreview(
+                    stationUuid = item.mediaId,
+                    name = item.title,
+                    streamUrl = item.streamUrl,
+                    country = "",
+                    language = "",
+                    tags = item.subtitle,
+                    faviconUrl = item.artworkUrl.orEmpty(),
+                    bitrate = 0,
+                    codec = "",
+                    votes = 0
+                )
+            )
+        }
+    }
+
+    fun toggleCurrentEpisodeDownload() {
+        val item = playbackState.value.currentItem ?: return
+        if (item.format != MediaFormat.PODCAST) return
+        viewModelScope.launch {
+            val existing = downloadedEpisodes.value.firstOrNull { it.guid == item.mediaId }
+            if (existing != null) {
+                repo.deleteEpisodeDownload(item.mediaId)
+                showStatus("Descarga offline eliminada")
+            } else {
+                val ep = inboxEpisodes.value.firstOrNull { it.guid == item.mediaId }
+                    ?: inProgressEpisodes.value.firstOrNull { it.guid == item.mediaId }
+                    ?: EpisodeEntity(
+                        guid = item.mediaId,
+                        podcastFeedUrl = item.parentId,
+                        podcastTitle = item.subtitle,
+                        title = item.title,
+                        audioUrl = item.streamUrl,
+                        artworkUrl = item.artworkUrl.orEmpty(),
+                        durationMs = item.durationMs
+                    )
+                repo.enqueueEpisodeDownload(ep, preferences.value.wifiOnlyDownloads)
+                showStatus("Descarga encolada: ${item.title}")
+            }
         }
     }
 

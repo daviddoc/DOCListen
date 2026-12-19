@@ -84,8 +84,16 @@ object RssAndOpmlParser {
                                 "enclosure" -> {
                                     val url = parser.getAttributeValue(null, "url").orEmpty().trim()
                                     val type = parser.getAttributeValue(null, "type").orEmpty().lowercase(Locale.ROOT)
-                                    if (url.isNotBlank() && (type.isBlank() || type.contains("audio") || type.contains("mpeg") || type.contains("mp4") || type.contains("ogg"))) {
+                                    if (url.isNotBlank() && (type.isBlank() || type.contains("audio") || type.contains("mpeg") || type.contains("mp4") || type.contains("ogg") || type.contains("octet-stream"))) {
                                         itemAudioUrl = url
+                                    }
+                                }
+                                "link" -> {
+                                    val rel = parser.getAttributeValue(null, "rel").orEmpty().lowercase(Locale.ROOT)
+                                    val href = parser.getAttributeValue(null, "href").orEmpty().trim()
+                                    val type = parser.getAttributeValue(null, "type").orEmpty().lowercase(Locale.ROOT)
+                                    if (itemAudioUrl.isBlank() && rel == "enclosure" && href.isNotBlank() && (type.isBlank() || type.contains("audio") || type.contains("mpeg"))) {
+                                        itemAudioUrl = href
                                     }
                                 }
                                 "itunes:image" -> {
