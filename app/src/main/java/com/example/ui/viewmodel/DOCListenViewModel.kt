@@ -1,0 +1,492 @@
+package com.example.ui.viewmodel
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.DOCListenContainer
+import com.example.data.local.AudiobookChapterEntity
+import com.example.data.local.AudiobookEntity
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.EpisodeEntity
+import com.example.data.local.PodcastEntity
+import com.example.data.local.QueueItemEntity
+import com.example.data.local.RadioStationEntity
+import com.example.data.model.InkFontChoice
+import com.example.data.model.LibriVoxBookPreview
+import com.example.data.model.ListeningSummary
+import com.example.data.model.MediaFormat
+import com.example.data.model.PlayableAudio
+import com.example.data.model.PodcastSearchResult
+import com.example.data.model.RadioStationPreview
+import com.example.data.model.ThemeMode
+import com.example.data.model.UserPreferences
+import com.example.data.remote.OpmlFeedEntry
+import com.example.designsystem.InkShapeStyle
+import com.example.player.PlaybackUiState
+import com.example.player.SleepTimerState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+sealed interface AsyncLoadState<out T> {
+    data object Idle : AsyncLoadState<Nothing>
+    data object Loading : AsyncLoadState<Nothing>
+    data class Success<T>(val data: T) : AsyncLoadState<T>
+    data class Error(val message: String) : AsyncLoadState<Nothing>
+}
+
+data class UnifiedSearchState(
+    val query: String = "",
+    val isLoading: Boolean = false,
+    val localRadios: List<RadioStationEntity> = emptyList(),
+    val localEpisodes: List<EpisodeEntity> = emptyList(),
+    val localBooks: List<AudiobookEntity> = emptyList(),
+    val remoteRadios: List<RadioStationPreview> = emptyList(),
+    val remotePodcasts: List<PodcastSearchResult> = emptyList(),
+    val remoteBooks: List<LibriVoxBookPreview> = emptyList()
+)
+
+class DOCListenViewModel(
+    private val container: DOCListenContainer
+) : ViewModel() {
+
+    private val repo = container.repository
+    private val prefsRepo = container.preferences
+    val engine = container.audioEngine
+
+    // --- Core Reactive Flows ---
+    val preferences: StateFlow<UserPreferences> = prefsRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+
+    val playbackState: StateFlow<PlaybackUiState> = engine.playbackState
+    val sleepTimerState: StateFlow<SleepTimerState> = engine.sleepTimer.state
+
+    val favoriteRadios: StateFlow<List<RadioStationEntity>> = repo.favoriteRadios
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentRadios: StateFlow<List<RadioStationEntity>> = repo.recentRadios
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val subscribedPodcasts: StateFlow<List<PodcastEntity>> = repo.subscribedPodcasts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val inboxEpisodes: StateFlow<List<EpisodeEntity>> = repo.inboxEpisodes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadedEpisodes: StateFlow<List<EpisodeEntity>> = repo.downloadedEpisodes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val inProgressEpisodes: StateFlow<List<EpisodeEntity>> = repo.inProgressEpisodes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val audiobooks: StateFlow<List<AudiobookEntity>> = repo.audiobooks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val queueItems: StateFlow<List<QueueItemEntity>> = repo.queueItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allBookmarks: StateFlow<List<BookmarkEntity>> = repo.allBookmarks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val listeningSummary: StateFlow<ListeningSummary> = repo.listeningSummary
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningSummary())
+
+    // --- Remote Discovery States ---
+    private val _radioDiscovery = MutableStateFlow<AsyncLoadState<List<RadioStationPreview>>>(AsyncLoadState.Idle)
+    val radioDiscovery: StateFlow<AsyncLoadState<List<RadioStationPreview>>> = _radioDiscovery.asStateFlow()
+
+    private val _podcastDiscovery = MutableStateFlow<AsyncLoadState<List<PodcastSearchResult>>>(AsyncLoadState.Idle)
+    val podcastDiscovery: StateFlow<AsyncLoadState<List<PodcastSearchResult>>> = _podcastDiscovery.asStateFlow()
+
+    private val _libriVoxDiscovery = MutableStateFlow<AsyncLoadState<List<LibriVoxBookPreview>>>(AsyncLoadState.Idle)
+    val libriVoxDiscovery: StateFlow<AsyncLoadState<List<LibriVoxBookPreview>>> = _libriVoxDiscovery.asStateFlow()
+
+    private val _searchState = MutableStateFlow(UnifiedSearchState())
+    val searchState: StateFlow<UnifiedSearchState> = _searchState.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _opmlImportCandidates = MutableStateFlow<List<OpmlFeedEntry>?>(null)
+    val opmlImportCandidates: StateFlow<List<OpmlFeedEntry>?> = _opmlImportCandidates.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    init {
+        loadTopRadios()
+        searchPodcasts("tecnología ciencia historia")
+        loadLibriVoxCatalog("")
+    }
+
+    fun clearStatusBanner() {
+        _statusBanner.value = null
+    }
+
+    fun showStatus(msg: String) {
+        _statusBanner.value = msg
+    }
+
+    // --- Detail Observers ---
+    fun observePodcast(feedUrl: String): Flow<PodcastEntity?> = repo.observePodcast(feedUrl)
+    fun observeEpisodes(feedUrl: String): Flow<List<EpisodeEntity>> = repo.observeEpisodes(feedUrl)
+    fun observeAudiobook(bookId: String): Flow<AudiobookEntity?> = repo.observeAudiobook(bookId)
+    fun observeAudiobookChapters(bookId: String): Flow<List<AudiobookChapterEntity>> = repo.observeAudiobookChapters(bookId)
+    fun observeBookmarks(mediaId: String): Flow<List<BookmarkEntity>> = repo.observeBookmarksForMedia(mediaId)
+
+    // --- Radio Actions ---
+    fun loadTopRadios() {
+        viewModelScope.launch {
+            _radioDiscovery.value = AsyncLoadState.Loading
+            runCatching { repo.fetchTopRadios() }
+                .onSuccess { _radioDiscovery.value = AsyncLoadState.Success(it) }
+                .onFailure { _radioDiscovery.value = AsyncLoadState.Error("No se pudo conectar con Radio Browser. Revisa tu conexión.") }
+        }
+    }
+
+    fun searchRadios(query: String, tag: String = "", countryCode: String = "") {
+        viewModelScope.launch {
+            _radioDiscovery.value = AsyncLoadState.Loading
+            runCatching { repo.searchRadios(query = query, tag = tag, countryCode = countryCode) }
+                .onSuccess { _radioDiscovery.value = AsyncLoadState.Success(it) }
+                .onFailure { _radioDiscovery.value = AsyncLoadState.Error("Error al buscar emisoras en Radio Browser.") }
+        }
+    }
+
+    fun playRadio(station: RadioStationPreview) {
+        engine.playRadio(station)
+    }
+
+    fun playRadioEntity(entity: RadioStationEntity) {
+        engine.playRadio(repo.radioEntityToPreview(entity))
+    }
+
+    fun toggleRadioFavorite(station: RadioStationPreview) {
+        viewModelScope.launch { repo.toggleRadioFavorite(station) }
+    }
+
+    fun toggleRadioFavoriteEntity(entity: RadioStationEntity) {
+        viewModelScope.launch { repo.toggleRadioFavoriteByEntity(entity) }
+    }
+
+    fun addCustomRadio(name: String, streamUrl: String, tags: String) {
+        if (name.isBlank() || streamUrl.isBlank()) {
+            showStatus("Introduce un nombre y una URL de stream válida.")
+            return
+        }
+        viewModelScope.launch {
+            val saved = repo.addCustomRadio(name, streamUrl, tags.ifBlank { "Personalizada" })
+            showStatus("Emisora añadida: ${saved.name}")
+            playRadioEntity(saved)
+        }
+    }
+
+    // --- Podcast Actions ---
+    fun searchPodcasts(query: String) {
+        viewModelScope.launch {
+            _podcastDiscovery.value = AsyncLoadState.Loading
+            runCatching { repo.searchPodcastsRemote(query) }
+                .onSuccess { _podcastDiscovery.value = AsyncLoadState.Success(it) }
+                .onFailure { _podcastDiscovery.value = AsyncLoadState.Error("No se pudieron cargar podcasts del directorio.") }
+        }
+    }
+
+    fun subscribePodcast(feedUrl: String) {
+        if (feedUrl.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val wifiOnly = preferences.value.wifiOnlyDownloads
+            repo.subscribeToPodcastRss(feedUrl, wifiOnly)
+                .onSuccess { pod -> showStatus("Suscrito a ${pod.title}") }
+                .onFailure { e -> showStatus("Error al leer RSS: ${e.message ?: "URL no válida"}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun refreshAllPodcasts() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val count = repo.refreshAllPodcasts(preferences.value.wifiOnlyDownloads)
+            showStatus("Feeds actualizados ($count)")
+            _isBusy.value = false
+        }
+    }
+
+    fun unsubscribePodcast(feedUrl: String) {
+        viewModelScope.launch {
+            repo.unsubscribePodcast(feedUrl)
+            showStatus("Suscripción eliminada")
+        }
+    }
+
+    fun updatePodcastSettings(
+        feedUrl: String,
+        preferredSpeed: Float?,
+        introSkipSec: Int,
+        autoDownload: Boolean,
+        autoAddToQueue: Boolean
+    ) {
+        viewModelScope.launch {
+            repo.updatePodcastSettings(feedUrl, preferredSpeed, introSkipSec, autoDownload, autoAddToQueue)
+            showStatus("Ajustes del podcast guardados")
+        }
+    }
+
+    fun playEpisode(episode: EpisodeEntity) {
+        engine.playEpisode(episode)
+    }
+
+    fun enqueueEpisode(episode: EpisodeEntity, playNext: Boolean = false) {
+        viewModelScope.launch {
+            repo.addToQueue(repo.episodeToPlayable(episode), playNext = playNext)
+            showStatus(if (playNext) "Añadido para reproducir siguiente" else "Añadido a la cola")
+        }
+    }
+
+    fun downloadEpisode(episode: EpisodeEntity) {
+        viewModelScope.launch {
+            repo.enqueueEpisodeDownload(episode, preferences.value.wifiOnlyDownloads)
+            showStatus("Descarga encolada: ${episode.title}")
+        }
+    }
+
+    fun deleteEpisodeDownload(guid: String) {
+        viewModelScope.launch {
+            repo.deleteEpisodeDownload(guid)
+            showStatus("Archivo offline eliminado")
+        }
+    }
+
+    fun markEpisodePlayed(guid: String, played: Boolean) {
+        viewModelScope.launch {
+            repo.markEpisodePlayed(guid, played, preferences.value.autoDeletePlayed)
+        }
+    }
+
+    fun archiveInboxEpisode(guid: String) {
+        viewModelScope.launch { repo.archiveFromInbox(guid) }
+    }
+
+    fun toggleEpisodeFavorite(episode: EpisodeEntity) {
+        viewModelScope.launch { repo.toggleEpisodeFavorite(episode.guid, !episode.isFavorite) }
+    }
+
+    // --- Audiobook Actions ---
+    fun loadLibriVoxCatalog(query: String) {
+        viewModelScope.launch {
+            _libriVoxDiscovery.value = AsyncLoadState.Loading
+            runCatching { repo.fetchLibriVoxCatalog(query = query) }
+                .onSuccess { _libriVoxDiscovery.value = AsyncLoadState.Success(it) }
+                .onFailure { _libriVoxDiscovery.value = AsyncLoadState.Error("No se pudo consultar el catálogo público LibriVox.") }
+        }
+    }
+
+    fun importLibriVoxBook(preview: LibriVoxBookPreview, onImported: ((String) -> Unit)? = null) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repo.importLibriVoxBook(preview)
+                .onSuccess { book ->
+                    showStatus("Audiolibro añadido: ${book.title}")
+                    onImported?.invoke(book.id)
+                }
+                .onFailure { e ->
+                    showStatus("No se pudo importar: ${e.message ?: "Error de red"}")
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun importLocalAudiobookFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repo.importLocalAudiobookFolder(treeUri)
+                .onSuccess { book -> showStatus("Carpeta importada: ${book.title}") }
+                .onFailure { e -> showStatus(e.message ?: "No se pudo leer la carpeta") }
+            _isBusy.value = false
+        }
+    }
+
+    fun importSingleLocalAudiobookFile(fileUri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repo.importSingleLocalAudiobookFile(fileUri)
+                .onSuccess { book -> showStatus("Archivo importado: ${book.title}") }
+                .onFailure { e -> showStatus(e.message ?: "No se pudo importar el archivo") }
+            _isBusy.value = false
+        }
+    }
+
+    fun playAudiobook(book: AudiobookEntity, chapters: List<AudiobookChapterEntity>, chapterIndex: Int? = null) {
+        engine.playAudiobook(book, chapters, chapterIndex)
+    }
+
+    fun downloadAudiobookOffline(bookId: String) {
+        viewModelScope.launch {
+            repo.downloadLibriVoxBook(bookId, preferences.value.wifiOnlyDownloads)
+            showStatus("Descargando capítulos para escucha sin conexión")
+        }
+    }
+
+    fun deleteAudiobook(bookId: String) {
+        viewModelScope.launch {
+            repo.deleteAudiobook(bookId)
+            showStatus("Audiolibro eliminado de la estantería")
+        }
+    }
+
+    // --- Queue Actions ---
+    fun playQueueItem(item: QueueItemEntity) {
+        viewModelScope.launch {
+            val playable = repo.resolvePlayableFromQueue(item)
+            engine.playPlayable(playable)
+        }
+    }
+
+    fun removeFromQueue(mediaId: String) {
+        viewModelScope.launch { repo.removeFromQueue(mediaId) }
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        viewModelScope.launch { repo.moveQueueItem(from, to) }
+    }
+
+    fun clearQueue() {
+        viewModelScope.launch {
+            repo.clearQueue()
+            showStatus("Cola vaciada")
+        }
+    }
+
+    // --- Bookmarks ---
+    fun addCurrentBookmark(label: String, note: String) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            repo.addBookmark(
+                mediaId = item.mediaId,
+                format = item.format,
+                itemTitle = item.title,
+                positionMs = state.positionMs,
+                label = label,
+                note = note
+            )
+            showStatus("Marcador guardado")
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch { repo.deleteBookmark(id) }
+    }
+
+    // --- Unified Search ---
+    fun performUnifiedSearch(query: String) {
+        _searchState.update { it.copy(query = query) }
+        if (query.trim().length < 2) {
+            _searchState.value = UnifiedSearchState(query = query)
+            return
+        }
+        viewModelScope.launch {
+            _searchState.update { it.copy(isLoading = true) }
+            val (localR, localE, localB) = repo.searchLocalLibrary(query)
+            val remoteR = runCatching { repo.searchRadios(query = query) }.getOrDefault(emptyList())
+            val remoteP = runCatching { repo.searchPodcastsRemote(query) }.getOrDefault(emptyList())
+            val remoteB = runCatching { repo.fetchLibriVoxCatalog(query) }.getOrDefault(emptyList())
+            _searchState.value = UnifiedSearchState(
+                query = query,
+                isLoading = false,
+                localRadios = localR,
+                localEpisodes = localE,
+                localBooks = localB,
+                remoteRadios = remoteR.take(12),
+                remotePodcasts = remoteP.take(12),
+                remoteBooks = remoteB.take(12)
+            )
+        }
+    }
+
+    // --- OPML & Local JSON Backup ---
+    fun inspectOpmlFile(uri: Uri) {
+        viewModelScope.launch {
+            repo.parseOpmlFromUri(uri)
+                .onSuccess { entries ->
+                    if (entries.isEmpty()) {
+                        showStatus("El archivo OPML no contiene suscripciones RSS.")
+                    } else {
+                        _opmlImportCandidates.value = entries
+                    }
+                }
+                .onFailure { e -> showStatus("Error OPML: ${e.message}") }
+        }
+    }
+
+    fun dismissOpmlImport() {
+        _opmlImportCandidates.value = null
+    }
+
+    fun confirmOpmlImport(entries: List<OpmlFeedEntry>) {
+        _opmlImportCandidates.value = null
+        viewModelScope.launch {
+            _isBusy.value = true
+            var ok = 0
+            val wifiOnly = preferences.value.wifiOnlyDownloads
+            entries.forEach { entry ->
+                if (repo.subscribeToPodcastRss(entry.feedUrl, wifiOnly).isSuccess) ok++
+            }
+            showStatus("OPML importado: $ok de ${entries.size} podcasts añadidos")
+            _isBusy.value = false
+        }
+    }
+
+    fun exportOpml(uri: Uri) {
+        viewModelScope.launch {
+            repo.exportOpmlToUri(uri)
+                .onSuccess { n -> showStatus("OPML exportado ($n podcasts)") }
+                .onFailure { e -> showStatus("Error exportando OPML: ${e.message}") }
+        }
+    }
+
+    fun exportJsonBackup(uri: Uri) {
+        viewModelScope.launch {
+            repo.exportJsonBackupToUri(uri)
+                .onSuccess { msg -> showStatus(msg) }
+                .onFailure { e -> showStatus("Error respaldo JSON: ${e.message}") }
+        }
+    }
+
+    fun importJsonBackup(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repo.importJsonBackupFromUri(uri, preferences.value.wifiOnlyDownloads)
+                .onSuccess { msg -> showStatus(msg) }
+                .onFailure { e -> showStatus("Error restaurando JSON: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    // --- Preferences Updates ---
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    fun setShapeStyle(style: InkShapeStyle) = viewModelScope.launch { prefsRepo.setShapeStyle(style) }
+    fun setFontChoice(font: InkFontChoice) = viewModelScope.launch { prefsRepo.setFontChoice(font) }
+    fun setRewindSeconds(sec: Int) = viewModelScope.launch { prefsRepo.setRewindSeconds(sec) }
+    fun setForwardSeconds(sec: Int) = viewModelScope.launch { prefsRepo.setForwardSeconds(sec) }
+    fun setSmartRewind(enabled: Boolean) = viewModelScope.launch { prefsRepo.setSmartRewind(enabled) }
+    fun setWifiOnlyDownloads(enabled: Boolean) = viewModelScope.launch { prefsRepo.setWifiOnlyDownloads(enabled) }
+    fun setAutoDeletePlayed(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoDeletePlayed(enabled) }
+    fun setShakeToResetSleep(enabled: Boolean) = viewModelScope.launch { prefsRepo.setShakeToResetSleep(enabled) }
+
+    companion object {
+        fun factory(container: DOCListenContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return DOCListenViewModel(container) as T
+                }
+            }
+    }
+}

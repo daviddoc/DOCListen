@@ -1,0 +1,750 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.example.data.local.AudiobookChapterEntity
+import com.example.data.local.AudiobookEntity
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.DOCListenDatabase
+import com.example.data.local.EpisodeEntity
+import com.example.data.local.PodcastEntity
+import com.example.data.local.QueueItemEntity
+import com.example.data.local.RadioStationEntity
+import com.example.data.model.AudiobookSource
+import com.example.data.model.ChapterItem
+import com.example.data.model.LibriVoxBookPreview
+import com.example.data.model.ListeningSummary
+import com.example.data.model.MediaFormat
+import com.example.data.model.PlayableAudio
+import com.example.data.model.PodcastSearchResult
+import com.example.data.model.RadioStationPreview
+import com.example.data.model.TranscriptCue
+import com.example.data.remote.OpenAudioApis
+import com.example.data.remote.OpmlFeedEntry
+import com.example.data.remote.RssAndOpmlParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+class DOCListenRepository(
+    private val context: Context,
+    private val db: DOCListenDatabase,
+    private val apis: OpenAudioApis
+) {
+    private val workManager = WorkManager.getInstance(context)
+
+    // --- Reactive Observations ---
+    val favoriteRadios: Flow<List<RadioStationEntity>> = db.radioDao().observeFavorites()
+    val recentRadios: Flow<List<RadioStationEntity>> = db.radioDao().observeRecent()
+    val subscribedPodcasts: Flow<List<PodcastEntity>> = db.podcastDao().observeAll()
+    val inboxEpisodes: Flow<List<EpisodeEntity>> = db.episodeDao().observeInbox()
+    val downloadedEpisodes: Flow<List<EpisodeEntity>> = db.episodeDao().observeDownloads()
+    val inProgressEpisodes: Flow<List<EpisodeEntity>> = db.episodeDao().observeInProgress()
+    val audiobooks: Flow<List<AudiobookEntity>> = db.audiobookDao().observeAll()
+    val queueItems: Flow<List<QueueItemEntity>> = db.queueDao().observeQueue()
+    val allBookmarks: Flow<List<BookmarkEntity>> = db.bookmarkDao().observeAll()
+
+    val listeningSummary: Flow<ListeningSummary> = db.statsDao().observeAll().map { rows ->
+        val radioSec = rows.filter { it.format == MediaFormat.RADIO.name }.sumOf { it.listenedSeconds }
+        val podSec = rows.filter { it.format == MediaFormat.PODCAST.name }.sumOf { it.listenedSeconds }
+        val bookSec = rows.filter { it.format == MediaFormat.AUDIOBOOK.name }.sumOf { it.listenedSeconds }
+        val savedSec = rows.sumOf { it.savedSeconds }
+        val days = rows.map { it.dateEpochDay }.distinct().size
+        ListeningSummary(
+            totalSeconds = radioSec + podSec + bookSec,
+            savedSeconds = savedSec,
+            radioSeconds = radioSec,
+            podcastSeconds = podSec,
+            audiobookSeconds = bookSec,
+            activeDays = days
+        )
+    }
+
+    fun observePodcast(feedUrl: String): Flow<PodcastEntity?> = db.podcastDao().observeByUrl(feedUrl)
+    fun observeEpisodes(feedUrl: String): Flow<List<EpisodeEntity>> = db.episodeDao().observeByPodcast(feedUrl)
+    fun observeAudiobook(bookId: String): Flow<AudiobookEntity?> = db.audiobookDao().observeById(bookId)
+    fun observeAudiobookChapters(bookId: String): Flow<List<AudiobookChapterEntity>> = db.audiobookDao().observeChapters(bookId)
+    fun observeBookmarksForMedia(mediaId: String): Flow<List<BookmarkEntity>> = db.bookmarkDao().observeForMedia(mediaId)
+
+    // --- Radio Operations ---
+    suspend fun fetchTopRadios(): List<RadioStationPreview> = apis.fetchTopRadioStations()
+
+    suspend fun searchRadios(query: String, tag: String = "", countryCode: String = ""): List<RadioStationPreview> =
+        apis.searchRadioStations(query = query, tag = tag, countryCode = countryCode)
+
+    suspend fun toggleRadioFavorite(preview: RadioStationPreview) {
+        val existing = db.radioDao().getByUuid(preview.stationUuid)
+        if (existing != null) {
+            db.radioDao().setFavorite(preview.stationUuid, !existing.isFavorite)
+        } else {
+            db.radioDao().upsert(
+                RadioStationEntity(
+                    stationUuid = preview.stationUuid,
+                    name = preview.name,
+                    streamUrl = preview.streamUrl,
+                    country = preview.country,
+                    language = preview.language,
+                    tags = preview.tags,
+                    faviconUrl = preview.faviconUrl,
+                    bitrate = preview.bitrate,
+                    codec = preview.codec,
+                    isFavorite = true
+                )
+            )
+        }
+    }
+
+    suspend fun toggleRadioFavoriteByEntity(entity: RadioStationEntity) {
+        db.radioDao().setFavorite(entity.stationUuid, !entity.isFavorite)
+    }
+
+    suspend fun addCustomRadio(name: String, streamUrl: String, tags: String = "Personalizada"): RadioStationEntity {
+        val entity = RadioStationEntity(
+            stationUuid = "custom_${UUID.randomUUID()}",
+            name = name.trim(),
+            streamUrl = streamUrl.trim(),
+            country = "Local",
+            tags = tags.trim(),
+            isFavorite = true,
+            isCustom = true
+        )
+        db.radioDao().upsert(entity)
+        return entity
+    }
+
+    suspend fun recordRadioPlayed(station: RadioStationPreview) {
+        val existing = db.radioDao().getByUuid(station.stationUuid)
+        val now = System.currentTimeMillis()
+        if (existing != null) {
+            db.radioDao().updateLastPlayed(station.stationUuid, now)
+        } else {
+            db.radioDao().upsert(
+                RadioStationEntity(
+                    stationUuid = station.stationUuid,
+                    name = station.name,
+                    streamUrl = station.streamUrl,
+                    country = station.country,
+                    language = station.language,
+                    tags = station.tags,
+                    faviconUrl = station.faviconUrl,
+                    bitrate = station.bitrate,
+                    codec = station.codec,
+                    isFavorite = false,
+                    lastPlayedAt = now
+                )
+            )
+        }
+        apis.registerRadioClick(station.stationUuid)
+    }
+
+    // --- Podcast Operations ---
+    suspend fun searchPodcastsRemote(query: String): List<PodcastSearchResult> = apis.searchPodcasts(query)
+
+    suspend fun subscribeToPodcastRss(feedUrl: String, wifiOnly: Boolean): Result<PodcastEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUrl = feedUrl.trim()
+                val xml = apis.fetchRawText(cleanUrl)
+                val parsed = RssAndOpmlParser.parsePodcastRss(cleanUrl, xml)
+                val existing = db.podcastDao().getByUrl(cleanUrl)
+                val mergedPodcast = if (existing != null) {
+                    parsed.podcast.copy(
+                        preferredSpeed = existing.preferredSpeed,
+                        introSkipSec = existing.introSkipSec,
+                        autoDownload = existing.autoDownload,
+                        autoAddToQueue = existing.autoAddToQueue,
+                        subscribedAt = existing.subscribedAt,
+                        lastRefreshedAt = System.currentTimeMillis()
+                    )
+                } else {
+                    parsed.podcast
+                }
+                db.podcastDao().upsert(mergedPodcast)
+                db.episodeDao().insertIgnore(parsed.episodes)
+
+                if (mergedPodcast.autoDownload && parsed.episodes.isNotEmpty()) {
+                    enqueueEpisodeDownload(parsed.episodes.first(), wifiOnly)
+                }
+                mergedPodcast
+            }
+        }
+
+    suspend fun refreshAllPodcasts(wifiOnly: Boolean): Int = withContext(Dispatchers.IO) {
+        val feeds = db.podcastDao().getAllOnce()
+        var refreshed = 0
+        for (feed in feeds) {
+            if (subscribeToPodcastRss(feed.feedUrl, wifiOnly).isSuccess) refreshed++
+        }
+        refreshed
+    }
+
+    suspend fun unsubscribePodcast(feedUrl: String) {
+        db.podcastDao().deleteByUrl(feedUrl)
+    }
+
+    suspend fun updatePodcastSettings(
+        feedUrl: String,
+        preferredSpeed: Float?,
+        introSkipSec: Int,
+        autoDownload: Boolean,
+        autoAddToQueue: Boolean
+    ) {
+        val current = db.podcastDao().getByUrl(feedUrl) ?: return
+        db.podcastDao().update(
+            current.copy(
+                preferredSpeed = preferredSpeed,
+                introSkipSec = introSkipSec,
+                autoDownload = autoDownload,
+                autoAddToQueue = autoAddToQueue
+            )
+        )
+    }
+
+    suspend fun markEpisodePlayed(guid: String, played: Boolean, autoDeleteFile: Boolean) {
+        db.episodeDao().setPlayed(guid, played)
+        if (played && autoDeleteFile) {
+            deleteEpisodeDownload(guid)
+        }
+    }
+
+    suspend fun archiveFromInbox(guid: String) = db.episodeDao().setInInbox(guid, false)
+
+    suspend fun toggleEpisodeFavorite(guid: String, favorite: Boolean) =
+        db.episodeDao().setFavorite(guid, favorite)
+
+    suspend fun enqueueEpisodeDownload(episode: EpisodeEntity, wifiOnly: Boolean) {
+        db.episodeDao().updateDownload(episode.guid, "QUEUED", 0, null)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<AudioDownloadWorker>()
+            .setConstraints(constraints)
+            .setInputData(
+                Data.Builder()
+                    .putString(AudioDownloadWorker.KEY_MEDIA_ID, episode.guid)
+                    .putString(AudioDownloadWorker.KEY_AUDIO_URL, episode.audioUrl)
+                    .putString(AudioDownloadWorker.KEY_TARGET_TYPE, AudioDownloadWorker.TYPE_EPISODE)
+                    .build()
+            )
+            .build()
+        workManager.enqueueUniqueWork(
+            "dl_ep_${episode.guid.hashCode()}",
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    suspend fun deleteEpisodeDownload(guid: String) = withContext(Dispatchers.IO) {
+        val ep = db.episodeDao().getByGuid(guid)
+        ep?.localFilePath?.let { path -> runCatching { File(path).delete() } }
+        db.episodeDao().updateDownload(guid, "NONE", 0, null)
+    }
+
+    suspend fun fetchChaptersForEpisode(episode: EpisodeEntity): List<ChapterItem> =
+        withContext(Dispatchers.IO) {
+            val embedded = episode.embeddedChaptersJson?.let { RssAndOpmlParser.parseJsonChapters(it) }.orEmpty()
+            if (embedded.isNotEmpty()) return@withContext embedded
+            val url = episode.chaptersUrl ?: return@withContext emptyList()
+            runCatching {
+                val raw = apis.fetchRawText(url)
+                RssAndOpmlParser.parseJsonChapters(raw)
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun fetchTranscript(transcriptUrl: String?): List<TranscriptCue> =
+        withContext(Dispatchers.IO) {
+            if (transcriptUrl.isNullOrBlank()) return@withContext emptyList()
+            runCatching {
+                val raw = apis.fetchRawText(transcriptUrl)
+                RssAndOpmlParser.parseTranscript(raw)
+            }.getOrDefault(emptyList())
+        }
+
+    // --- Audiobooks (Local SAF + LibriVox) ---
+    suspend fun fetchLibriVoxCatalog(query: String = "", offset: Int = 0): List<LibriVoxBookPreview> =
+        apis.fetchLibriVoxBooks(query = query, offset = offset)
+
+    suspend fun importLibriVoxBook(preview: LibriVoxBookPreview): Result<AudiobookEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val xml = apis.fetchRawText(preview.rssUrl)
+                val (rssArtwork, chapters) = RssAndOpmlParser.parseLibriVoxRssChapters(preview.id, xml)
+                if (chapters.isEmpty()) error("No se encontraron capítulos reproducibles en LibriVox")
+                val totalMs = chapters.sumOf { it.durationMs }.takeIf { it > 0 } ?: (preview.totalTimeSecs * 1000L)
+                val book = AudiobookEntity(
+                    id = preview.id,
+                    sourceType = AudiobookSource.LIBRIVOX.name,
+                    title = preview.title,
+                    author = preview.author,
+                    description = preview.description,
+                    artworkUri = rssArtwork,
+                    rootUriOrRss = preview.rssUrl,
+                    totalDurationMs = totalMs
+                )
+                db.audiobookDao().upsertBook(book)
+                db.audiobookDao().upsertChapters(chapters)
+                book
+            }
+        }
+
+    suspend fun downloadLibriVoxBook(bookId: String, wifiOnly: Boolean) {
+        val chapters = db.audiobookDao().getChaptersOnce(bookId)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+        chapters.filter { it.downloadStatus != "COMPLETED" }.forEach { ch ->
+            db.audiobookDao().updateChapterDownload(ch.chapterId, "QUEUED", null)
+            val req = OneTimeWorkRequestBuilder<AudioDownloadWorker>()
+                .setConstraints(constraints)
+                .setInputData(
+                    Data.Builder()
+                        .putString(AudioDownloadWorker.KEY_MEDIA_ID, ch.chapterId)
+                        .putString(AudioDownloadWorker.KEY_AUDIO_URL, ch.audioUri)
+                        .putString(AudioDownloadWorker.KEY_TARGET_TYPE, AudioDownloadWorker.TYPE_CHAPTER)
+                        .build()
+                )
+                .build()
+            workManager.enqueueUniqueWork(
+                "dl_ch_${ch.chapterId.hashCode()}",
+                ExistingWorkPolicy.KEEP,
+                req
+            )
+        }
+    }
+
+    suspend fun importLocalAudiobookFolder(treeUri: Uri): Result<AudiobookEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val root = DocumentFile.fromTreeUri(context, treeUri)
+                    ?: error("No se pudo abrir la carpeta seleccionada")
+                val audioFiles = collectAudioFiles(root)
+                    .sortedBy { it.name.orEmpty().lowercase(Locale.ROOT) }
+                if (audioFiles.isEmpty()) error("No se encontraron archivos de audio (M4B, MP3, OGG, M4A) en la carpeta")
+
+                val bookId = "local_${treeUri.toString().hashCode().toUInt().toString(16)}"
+                val folderTitle = root.name?.ifBlank { "Audiolibro local" } ?: "Audiolibro local"
+                var detectedAuthor = "Biblioteca local"
+                val chapters = mutableListOf<AudiobookChapterEntity>()
+                var totalMs = 0L
+
+                audioFiles.forEachIndexed { idx, doc ->
+                    val meta = extractLocalAudioMeta(doc.uri, doc.name.orEmpty())
+                    if (idx == 0 && !meta.artist.isNullOrBlank()) detectedAuthor = meta.artist
+                    totalMs += meta.durationMs
+                    chapters.add(
+                        AudiobookChapterEntity(
+                            chapterId = "${bookId}_ch_$idx",
+                            audiobookId = bookId,
+                            chapterIndex = idx,
+                            title = meta.title.ifBlank { "Capítulo ${idx + 1}" },
+                            audioUri = doc.uri.toString(),
+                            localFilePath = doc.uri.toString(),
+                            downloadStatus = "COMPLETED",
+                            durationMs = meta.durationMs
+                        )
+                    )
+                }
+
+                val book = AudiobookEntity(
+                    id = bookId,
+                    sourceType = AudiobookSource.LOCAL_SAF.name,
+                    title = folderTitle,
+                    author = detectedAuthor,
+                    description = "${chapters.size} archivos locales importados vía Storage Access Framework.",
+                    artworkUri = "",
+                    rootUriOrRss = treeUri.toString(),
+                    totalDurationMs = totalMs
+                )
+                db.audiobookDao().upsertBook(book)
+                db.audiobookDao().upsertChapters(chapters)
+                book
+            }
+        }
+
+    suspend fun importSingleLocalAudiobookFile(fileUri: Uri): Result<AudiobookEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val doc = DocumentFile.fromSingleUri(context, fileUri)
+                val rawName = doc?.name ?: "Audiolibro local"
+                val meta = extractLocalAudioMeta(fileUri, rawName)
+                val bookId = "local_file_${fileUri.toString().hashCode().toUInt().toString(16)}"
+                val book = AudiobookEntity(
+                    id = bookId,
+                    sourceType = AudiobookSource.LOCAL_SAF.name,
+                    title = meta.title.ifBlank { rawName.substringBeforeLast('.') },
+                    author = meta.artist?.ifBlank { "Archivo local" } ?: "Archivo local",
+                    description = "Archivo local importado (${rawName}).",
+                    rootUriOrRss = fileUri.toString(),
+                    totalDurationMs = meta.durationMs
+                )
+                val chapter = AudiobookChapterEntity(
+                    chapterId = "${bookId}_ch_0",
+                    audiobookId = bookId,
+                    chapterIndex = 0,
+                    title = book.title,
+                    audioUri = fileUri.toString(),
+                    localFilePath = fileUri.toString(),
+                    downloadStatus = "COMPLETED",
+                    durationMs = meta.durationMs
+                )
+                db.audiobookDao().upsertBook(book)
+                db.audiobookDao().upsertChapters(listOf(chapter))
+                book
+            }
+        }
+
+    suspend fun deleteAudiobook(bookId: String) = withContext(Dispatchers.IO) {
+        val chapters = db.audiobookDao().getChaptersOnce(bookId)
+        chapters.forEach { ch ->
+            val p = ch.localFilePath
+            if (p != null && p.startsWith("/")) runCatching { File(p).delete() }
+        }
+        db.audiobookDao().deleteBook(bookId)
+    }
+
+    // --- Smart Queue ---
+    suspend fun addToQueue(item: PlayableAudio, playNext: Boolean = false) {
+        if (item.format == MediaFormat.RADIO) return
+        val existing = db.queueDao().getQueueOnce().filter { it.mediaId != item.mediaId }
+        val newEntity = QueueItemEntity(
+            mediaId = item.mediaId,
+            positionOrder = 0,
+            format = item.format.name,
+            title = item.title,
+            subtitle = item.subtitle,
+            streamUrl = item.streamUrl,
+            localFilePath = item.localFilePath,
+            artworkUrl = item.artworkUrl.orEmpty(),
+            durationMs = item.durationMs,
+            parentId = item.parentId
+        )
+        val updated = if (playNext) {
+            listOf(newEntity) + existing
+        } else {
+            existing + newEntity
+        }.mapIndexed { index, q -> q.copy(positionOrder = index) }
+        db.queueDao().clearAll()
+        db.queueDao().upsertAll(updated)
+    }
+
+    suspend fun removeFromQueue(mediaId: String) = db.queueDao().remove(mediaId)
+    suspend fun clearQueue() = db.queueDao().clearAll()
+
+    suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val list = db.queueDao().getQueueOnce().toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices) return
+        val item = list.removeAt(fromIndex)
+        list.add(toIndex, item)
+        db.queueDao().replaceOrder(list.map { it.mediaId })
+    }
+
+    suspend fun popNextInQueue(currentMediaId: String): PlayableAudio? {
+        val list = db.queueDao().getQueueOnce()
+        val next = list.firstOrNull { it.mediaId != currentMediaId } ?: return null
+        db.queueDao().remove(next.mediaId)
+        return resolvePlayableFromQueue(next)
+    }
+
+    suspend fun resolvePlayableFromQueue(item: QueueItemEntity): PlayableAudio {
+        if (item.format == MediaFormat.PODCAST.name) {
+            val ep = db.episodeDao().getByGuid(item.mediaId)
+            if (ep != null) {
+                val pod = db.podcastDao().getByUrl(ep.podcastFeedUrl)
+                return episodeToPlayable(ep, pod)
+            }
+        }
+        return PlayableAudio(
+            mediaId = item.mediaId,
+            format = runCatching { MediaFormat.valueOf(item.format) }.getOrDefault(MediaFormat.PODCAST),
+            title = item.title,
+            subtitle = item.subtitle,
+            streamUrl = item.streamUrl,
+            localFilePath = item.localFilePath,
+            artworkUrl = item.artworkUrl.ifBlank { null },
+            durationMs = item.durationMs,
+            parentId = item.parentId
+        )
+    }
+
+    // --- Progress, Bookmarks, Stats ---
+    suspend fun savePlaybackProgress(
+        mediaId: String,
+        format: MediaFormat,
+        parentId: String,
+        positionMs: Long,
+        durationMs: Long,
+        chapterIndex: Int = 0
+    ) {
+        val now = System.currentTimeMillis()
+        when (format) {
+            MediaFormat.PODCAST -> db.episodeDao().updateProgress(mediaId, positionMs, durationMs, now)
+            MediaFormat.AUDIOBOOK -> if (parentId.isNotBlank()) {
+                db.audiobookDao().updateProgress(parentId, chapterIndex, positionMs, now)
+            }
+            MediaFormat.RADIO -> Unit
+        }
+    }
+
+    suspend fun recordListeningSeconds(format: MediaFormat, listenedSec: Long, savedSec: Long) {
+        if (listenedSec <= 0) return
+        val epochDay = System.currentTimeMillis() / 86_400_000L
+        db.statsDao().addListeningDelta(epochDay, format.name, listenedSec, savedSec.coerceAtLeast(0L))
+    }
+
+    suspend fun addBookmark(
+        mediaId: String,
+        format: MediaFormat,
+        itemTitle: String,
+        positionMs: Long,
+        label: String,
+        note: String
+    ) {
+        db.bookmarkDao().insert(
+            BookmarkEntity(
+                mediaId = mediaId,
+                format = format.name,
+                itemTitle = itemTitle,
+                positionMs = positionMs,
+                label = label.trim().ifBlank { "Marcador" },
+                note = note.trim()
+            )
+        )
+    }
+
+    suspend fun deleteBookmark(id: Long) = db.bookmarkDao().deleteById(id)
+
+    suspend fun searchLocalLibrary(query: String): Triple<List<RadioStationEntity>, List<EpisodeEntity>, List<AudiobookEntity>> =
+        withContext(Dispatchers.IO) {
+            val q = query.trim().lowercase(Locale.ROOT)
+            val radios = db.radioDao().getAllOnce().filter {
+                it.name.lowercase(Locale.ROOT).contains(q) || it.tags.lowercase(Locale.ROOT).contains(q)
+            }
+            val episodes = db.episodeDao().searchLocal(query.trim())
+            val books = db.audiobookDao().getAllOnce().filter {
+                it.title.lowercase(Locale.ROOT).contains(q) || it.author.lowercase(Locale.ROOT).contains(q)
+            }
+            Triple(radios, episodes, books)
+        }
+
+    // --- OPML & Local JSON Backup ---
+    suspend fun exportOpmlToUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pods = db.podcastDao().getAllOnce()
+            val xml = RssAndOpmlParser.generateOpml(pods)
+            context.contentResolver.openOutputStream(uri)?.use { it.write(xml.toByteArray(Charsets.UTF_8)) }
+                ?: error("No se pudo escribir el archivo OPML")
+            pods.size
+        }
+    }
+
+    suspend fun parseOpmlFromUri(uri: Uri): Result<List<OpmlFeedEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val xml = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("No se pudo leer el archivo OPML")
+            RssAndOpmlParser.parseOpml(xml)
+        }
+    }
+
+    suspend fun exportJsonBackupToUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = JSONObject()
+            root.put("app", "DOCListen")
+            root.put("exportedAt", System.currentTimeMillis())
+
+            val radiosArr = JSONArray()
+            db.radioDao().getAllOnce().filter { it.isFavorite }.forEach { r ->
+                radiosArr.put(JSONObject().apply {
+                    put("stationUuid", r.stationUuid)
+                    put("name", r.name)
+                    put("streamUrl", r.streamUrl)
+                    put("country", r.country)
+                    put("tags", r.tags)
+                    put("faviconUrl", r.faviconUrl)
+                    put("isCustom", r.isCustom)
+                })
+            }
+            root.put("radioFavorites", radiosArr)
+
+            val podsArr = JSONArray()
+            db.podcastDao().getAllOnce().forEach { p ->
+                podsArr.put(JSONObject().apply {
+                    put("feedUrl", p.feedUrl)
+                    put("title", p.title)
+                    put("author", p.author)
+                    put("artworkUrl", p.artworkUrl)
+                })
+            }
+            root.put("podcastSubscriptions", podsArr)
+
+            val bmsArr = JSONArray()
+            db.bookmarkDao().getAllOnce().forEach { b ->
+                bmsArr.put(JSONObject().apply {
+                    put("mediaId", b.mediaId)
+                    put("format", b.format)
+                    put("itemTitle", b.itemTitle)
+                    put("positionMs", b.positionMs)
+                    put("label", b.label)
+                    put("note", b.note)
+                })
+            }
+            root.put("bookmarks", bmsArr)
+
+            val text = root.toString(2)
+            context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: error("No se pudo guardar el respaldo JSON")
+            "Respaldo exportado (${radiosArr.length()} radios, ${podsArr.length()} podcasts, ${bmsArr.length()} marcadores)"
+        }
+    }
+
+    suspend fun importJsonBackupFromUri(uri: Uri, wifiOnly: Boolean): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("No se pudo leer el respaldo JSON")
+                val root = JSONObject(text)
+                var radiosCount = 0
+                val radios = root.optJSONArray("radioFavorites") ?: JSONArray()
+                for (i in 0 until radios.length()) {
+                    val o = radios.optJSONObject(i) ?: continue
+                    val stream = o.optString("streamUrl")
+                    if (stream.isBlank()) continue
+                    db.radioDao().upsert(
+                        RadioStationEntity(
+                            stationUuid = o.optString("stationUuid").ifBlank { "custom_${stream.hashCode()}" },
+                            name = o.optString("name", "Radio"),
+                            streamUrl = stream,
+                            country = o.optString("country"),
+                            tags = o.optString("tags"),
+                            faviconUrl = o.optString("faviconUrl"),
+                            isFavorite = true,
+                            isCustom = o.optBoolean("isCustom", false)
+                        )
+                    )
+                    radiosCount++
+                }
+                var podsCount = 0
+                val pods = root.optJSONArray("podcastSubscriptions") ?: JSONArray()
+                for (i in 0 until pods.length()) {
+                    val o = pods.optJSONObject(i) ?: continue
+                    val url = o.optString("feedUrl")
+                    if (url.isNotBlank() && subscribeToPodcastRss(url, wifiOnly).isSuccess) podsCount++
+                }
+                var bmCount = 0
+                val bms = root.optJSONArray("bookmarks") ?: JSONArray()
+                for (i in 0 until bms.length()) {
+                    val o = bms.optJSONObject(i) ?: continue
+                    db.bookmarkDao().insert(
+                        BookmarkEntity(
+                            mediaId = o.optString("mediaId"),
+                            format = o.optString("format", MediaFormat.PODCAST.name),
+                            itemTitle = o.optString("itemTitle"),
+                            positionMs = o.optLong("positionMs"),
+                            label = o.optString("label", "Marcador"),
+                            note = o.optString("note")
+                        )
+                    )
+                    bmCount++
+                }
+                "Restaurado: $radiosCount radios, $podsCount podcasts, $bmCount marcadores"
+            }
+        }
+
+    // --- Helpers ---
+    fun episodeToPlayable(ep: EpisodeEntity, podcast: PodcastEntity? = null): PlayableAudio =
+        PlayableAudio(
+            mediaId = ep.guid,
+            format = MediaFormat.PODCAST,
+            title = ep.title,
+            subtitle = ep.podcastTitle,
+            streamUrl = ep.audioUrl,
+            localFilePath = ep.localFilePath,
+            artworkUrl = ep.artworkUrl.ifBlank { podcast?.artworkUrl },
+            durationMs = ep.durationMs,
+            positionMs = ep.positionMs,
+            parentId = ep.podcastFeedUrl,
+            showNotesHtml = ep.descriptionHtml,
+            chaptersUrl = ep.chaptersUrl,
+            transcriptUrl = ep.transcriptUrl,
+            chapters = ep.embeddedChaptersJson?.let { RssAndOpmlParser.parseJsonChapters(it) }.orEmpty(),
+            preferredSpeed = podcast?.preferredSpeed,
+            introSkipSec = podcast?.introSkipSec ?: 0
+        )
+
+    fun radioToPlayable(station: RadioStationPreview): PlayableAudio =
+        PlayableAudio(
+            mediaId = station.stationUuid,
+            format = MediaFormat.RADIO,
+            title = station.name,
+            subtitle = listOf(station.country, station.tags.split(",").firstOrNull().orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+                .ifBlank { "Radio en vivo" },
+            streamUrl = station.streamUrl,
+            artworkUrl = station.faviconUrl.ifBlank { null },
+            parentId = station.stationUuid
+        )
+
+    fun radioEntityToPreview(entity: RadioStationEntity): RadioStationPreview =
+        RadioStationPreview(
+            stationUuid = entity.stationUuid,
+            name = entity.name,
+            streamUrl = entity.streamUrl,
+            country = entity.country,
+            language = entity.language,
+            tags = entity.tags,
+            faviconUrl = entity.faviconUrl,
+            bitrate = entity.bitrate,
+            codec = entity.codec,
+            votes = 0
+        )
+
+    private fun collectAudioFiles(dir: DocumentFile): List<DocumentFile> {
+        val allowed = setOf("m4b", "mp3", "m4a", "ogg", "opus", "flac", "wav", "aac")
+        val result = mutableListOf<DocumentFile>()
+        for (child in dir.listFiles()) {
+            if (child.isDirectory) {
+                result.addAll(collectAudioFiles(child))
+            } else if (child.isFile) {
+                val ext = child.name.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (ext in allowed) result.add(child)
+            }
+        }
+        return result
+    }
+
+    private data class LocalAudioMeta(val title: String, val artist: String?, val durationMs: Long)
+
+    private fun extractLocalAudioMeta(uri: Uri, fallbackName: String): LocalAudioMeta {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.trim()
+                ?.ifBlank { fallbackName.substringBeforeLast('.') }
+                ?: fallbackName.substringBeforeLast('.')
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            LocalAudioMeta(title = title, artist = artist?.trim(), durationMs = durationMs)
+        } catch (_: Throwable) {
+            LocalAudioMeta(title = fallbackName.substringBeforeLast('.'), artist = null, durationMs = 0L)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+}

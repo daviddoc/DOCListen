@@ -1,3 +1,24 @@
 <resources>
-    <string name="app_name">My Application</string>
+    <string name="app_name">DOCListen</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_radio">Radio</string>
+    <string name="nav_podcasts">Podcasts</string>
+    <string name="nav_audiobooks">Audiolibros</string>
+    <string name="action_search">Buscar</string>
+    <string name="action_queue">Cola</string>
+    <string name="action_settings">Ajustes</string>
+    <string name="action_back">Volver</string>
+    <string name="action_play">Reproducir</string>
+    <string name="action_pause">Pausar</string>
+    <string name="action_rewind">Retroceder</string>
+    <string name="action_forward">Avanzar</string>
+    <string name="action_close">Cerrar</string>
+    <string name="action_clear">Limpiar</string>
+    <string name="action_bookmark">Marcador</string>
+    <string name="action_download">Descargar</string>
+    <string name="action_add_queue">Añadir a la cola</string>
+    <string name="badge_live">EN VIVO</string>
+    <string name="badge_offline">OFFLINE</string>
+    <string name="badge_local">LOCAL</string>
+    <string name="badge_librivox">LIBRIVOX</string>
 </resources>

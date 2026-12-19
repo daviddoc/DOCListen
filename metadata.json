@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "DOCListen",
+  "description": "Aplicación FOSS local de escucha en Android que reúne radio por internet, podcasts y audiolibros bajo el sistema editorial Ink Design System.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

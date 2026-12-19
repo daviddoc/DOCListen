@@ -1,0 +1,256 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.EpisodeEntity
+import com.example.data.local.PodcastEntity
+import com.example.designsystem.InkCard
+import com.example.designsystem.InkDialog
+import com.example.designsystem.InkEmptyState
+import com.example.designsystem.InkFilterChip
+import com.example.designsystem.InkIconButton
+import com.example.designsystem.InkPageHeader
+import com.example.designsystem.InkScreenScaffold
+import com.example.designsystem.InkSectionHeader
+import com.example.designsystem.InkSwitchRow
+import com.example.designsystem.InkTheme
+import com.example.ui.components.InkMediaArtwork
+import java.util.Locale
+
+@Composable
+fun PodcastDetailScreen(
+    podcast: PodcastEntity?,
+    episodes: List<EpisodeEntity>,
+    activeMediaId: String?,
+    onBack: () -> Unit,
+    onPlayEpisode: (EpisodeEntity) -> Unit,
+    onEnqueueEpisode: (EpisodeEntity, Boolean) -> Unit,
+    onDownloadEpisode: (EpisodeEntity) -> Unit,
+    onDeleteDownload: (String) -> Unit,
+    onUpdateSettings: (Float?, Int, Boolean, Boolean) -> Unit,
+    onUnsubscribe: () -> Unit
+) {
+    val spacing = InkTheme.spacing
+    val colors = InkTheme.colors
+    var filterUnplayedOnly by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+
+    val filtered = remember(episodes, filterUnplayedOnly) {
+        if (filterUnplayedOnly) episodes.filter { !it.isPlayed } else episodes
+    }
+
+    InkScreenScaffold(
+        topBar = {
+            InkPageHeader(
+                title = podcast?.title ?: "Podcast",
+                onBackClick = onBack,
+                trailing = {
+                    if (podcast != null) {
+                        InkIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "Ajustes por podcast",
+                            onClick = { showSettingsDialog = true },
+                            modifier = Modifier.testTag("podcast_detail_settings_btn")
+                        )
+                        InkIconButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Cancelar suscripción",
+                            bordered = false,
+                            onClick = {
+                                onUnsubscribe()
+                                onBack()
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    ) { contentModifier ->
+        if (podcast == null) {
+            InkEmptyState(
+                title = "Podcast no encontrado",
+                subtitle = "Esta suscripción ya no está en tu biblioteca.",
+                icon = Icons.Rounded.Podcasts
+            )
+        } else {
+            LazyColumn(
+                modifier = contentModifier.fillMaxSize().testTag("podcast_detail_screen"),
+                contentPadding = PaddingValues(bottom = 32.dp)
+            ) {
+                item {
+                    Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)) {
+                        InkCard(emphasized = true) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                InkMediaArtwork(
+                                    url = podcast.artworkUrl,
+                                    fallbackIcon = Icons.Rounded.Podcasts,
+                                    size = 76.dp
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = podcast.title,
+                                        style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    if (podcast.author.isNotBlank()) {
+                                        Text(
+                                            text = podcast.author,
+                                            style = InkTheme.typography.subtitle,
+                                            color = colors.inkSecondary
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "${episodes.size} episodios • Velocidad: ${podcast.preferredSpeed?.let { String.format(Locale.US, "%.2fx", it) } ?: "Global"}",
+                                        style = InkTheme.typography.caption,
+                                        color = colors.inkMuted
+                                    )
+                                }
+                            }
+                            if (podcast.description.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = podcast.description,
+                                    style = InkTheme.typography.subtitle,
+                                    maxLines = 4
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = spacing.screenHorizontal, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        InkFilterChip(
+                            label = "Todos (${episodes.size})",
+                            selected = !filterUnplayedOnly,
+                            onClick = { filterUnplayedOnly = false }
+                        )
+                        InkFilterChip(
+                            label = "Sin escuchar (${episodes.count { !it.isPlayed }})",
+                            selected = filterUnplayedOnly,
+                            onClick = { filterUnplayedOnly = true }
+                        )
+                    }
+                }
+
+                item { InkSectionHeader(title = "Episodios") }
+
+                items(filtered, key = { it.guid }) { ep ->
+                    PodcastEpisodeCard(
+                        episode = ep,
+                        isPlayingHere = ep.guid == activeMediaId,
+                        showArchiveButton = false,
+                        onPlay = { onPlayEpisode(ep) },
+                        onEnqueue = { onEnqueueEpisode(ep, false) },
+                        onDownload = { onDownloadEpisode(ep) },
+                        onDeleteDownload = { onDeleteDownload(ep.guid) },
+                        onArchive = {}
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSettingsDialog && podcast != null) {
+        var customSpeed by remember { mutableFloatStateOf(podcast.preferredSpeed ?: 1.0f) }
+        var useCustomSpeed by remember { mutableStateOf(podcast.preferredSpeed != null) }
+        var introSkip by remember { mutableIntStateOf(podcast.introSkipSec) }
+        var autoDl by remember { mutableStateOf(podcast.autoDownload) }
+        var autoQueue by remember { mutableStateOf(podcast.autoAddToQueue) }
+
+        InkDialog(
+            title = "Ajustes del programa",
+            onDismissRequest = { showSettingsDialog = false },
+            dismissText = "Cancelar",
+            confirmText = "Guardar",
+            onConfirm = {
+                onUpdateSettings(
+                    if (useCustomSpeed) customSpeed else null,
+                    introSkip,
+                    autoDl,
+                    autoQueue
+                )
+                showSettingsDialog = false
+            }
+        ) {
+            InkSwitchRow(
+                title = "Velocidad específica",
+                subtitle = if (useCustomSpeed) String.format(Locale.US, "%.2fx para este podcast", customSpeed) else "Usar velocidad global",
+                checked = useCustomSpeed,
+                onCheckedChange = { useCustomSpeed = it }
+            )
+            if (useCustomSpeed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { sp ->
+                        InkFilterChip(
+                            label = "${sp}x",
+                            selected = customSpeed == sp,
+                            onClick = { customSpeed = sp }
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("Saltar intro (segundos): ${introSkip}s", style = InkTheme.typography.body)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(0, 15, 30, 60, 90).forEach { s ->
+                    InkFilterChip(
+                        label = "${s}s",
+                        selected = introSkip == s,
+                        onClick = { introSkip = s }
+                    )
+                }
+            }
+            InkSwitchRow(
+                title = "Descarga automática",
+                subtitle = "Descargar nuevos episodios en Wi-Fi",
+                checked = autoDl,
+                onCheckedChange = { autoDl = it }
+            )
+            InkSwitchRow(
+                title = "Añadir a cola automáticamente",
+                checked = autoQueue,
+                onCheckedChange = { autoQueue = it }
+            )
+        }
+    }
+}
