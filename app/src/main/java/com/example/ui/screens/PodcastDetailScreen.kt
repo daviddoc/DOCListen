@@ -21,12 +21,14 @@ import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -79,6 +81,15 @@ fun PodcastDetailScreen(
     var filterMode by remember { mutableStateOf(EpisodeDetailFilter.ALL) }
     var sortOldestFirst by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            delay(180)
+            debouncedQuery = searchQuery
+        }
+    }
     var expandDescription by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var selectedGuids by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -88,14 +99,20 @@ fun PodcastDetailScreen(
         selectedGuids = emptySet()
     }
 
-    val filtered = remember(episodes, filterMode, sortOldestFirst, searchQuery, noteCounts) {
+    val unplayedCount = remember(episodes) { episodes.count { !it.isPlayed } }
+    val downloadedCount = remember(episodes) { episodes.count { it.downloadStatus == "COMPLETED" } }
+    val withNotesCount = remember(episodes, noteCounts) {
+        episodes.count { (noteCounts[it.guid] ?: 0) > 0 }
+    }
+
+    val filtered = remember(episodes, filterMode, sortOldestFirst, debouncedQuery, noteCounts) {
         val base = when (filterMode) {
             EpisodeDetailFilter.ALL -> episodes
             EpisodeDetailFilter.UNPLAYED -> episodes.filter { !it.isPlayed }
             EpisodeDetailFilter.DOWNLOADED -> episodes.filter { it.downloadStatus == "COMPLETED" }
             EpisodeDetailFilter.WITH_NOTES -> episodes.filter { (noteCounts[it.guid] ?: 0) > 0 }
         }.let { list ->
-            val q = searchQuery.trim()
+            val q = debouncedQuery.trim()
             if (q.isBlank()) list
             else list.filter {
                 it.title.contains(q, ignoreCase = true) ||
@@ -269,19 +286,18 @@ fun PodcastDetailScreen(
                         }
                         item {
                             InkCompactTag(
-                                label = "Sin escuchar (${episodes.count { !it.isPlayed }})",
+                                label = "Sin escuchar ($unplayedCount)",
                                 selected = filterMode == EpisodeDetailFilter.UNPLAYED,
                                 onClick = { filterMode = EpisodeDetailFilter.UNPLAYED }
                             )
                         }
                         item {
                             InkCompactTag(
-                                label = "Offline (${episodes.count { it.downloadStatus == "COMPLETED" }})",
+                                label = "Offline ($downloadedCount)",
                                 selected = filterMode == EpisodeDetailFilter.DOWNLOADED,
                                 onClick = { filterMode = EpisodeDetailFilter.DOWNLOADED }
                             )
                         }
-                        val withNotesCount = episodes.count { (noteCounts[it.guid] ?: 0) > 0 }
                         if (withNotesCount > 0) {
                             item {
                                 InkCompactTag(
@@ -303,9 +319,9 @@ fun PodcastDetailScreen(
                     }
                 }
 
-                item { InkSectionHeader(title = "Episodios (${filtered.size})") }
+                item(contentType = "section_header") { InkSectionHeader(title = "Episodios (${filtered.size})") }
 
-                items(filtered, key = { it.guid }) { ep ->
+                items(filtered, key = { it.guid }, contentType = { "podcast_episode" }) { ep ->
                     PodcastEpisodeCard(
                         episode = ep,
                         isPlayingHere = ep.guid == activeMediaId,

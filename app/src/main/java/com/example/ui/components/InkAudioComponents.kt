@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.model.MediaFormat
 import com.example.designsystem.InkBadge
 import com.example.designsystem.InkHairlineDivider
@@ -102,8 +104,12 @@ fun formatSecondsHuman(totalSeconds: Long): String {
     return if (hours > 0) "${hours}h ${remMins}m" else "${mins}m"
 }
 
+private val MonochromeColorFilter: ColorFilter =
+    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
 /**
  * Editorial E-Ink framed artwork container: monochrome-compatible crisp border + fallback emblem.
+ * Decodes remote images directly at target pixel size to avoid 3000x3000 RSS artwork RAM spikes.
  */
 @Composable
 fun InkMediaArtwork(
@@ -116,10 +122,11 @@ fun InkMediaArtwork(
 ) {
     val colors = InkTheme.colors
     val shape = InkTheme.shapes.control(roundedRadius = 8.dp, pillRadius = 16.dp)
-    val grayscale = ColorMatrix().apply { setToSaturation(0f) }
     val bg = if (inverted) colors.ink else colors.paper
     val border = if (inverted) colors.paper.copy(alpha = 0.65f) else colors.borderStrong
     val tint = if (inverted) colors.paper else colors.inkMuted
+    val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
 
     Box(
         modifier = modifier
@@ -136,11 +143,18 @@ fun InkMediaArtwork(
             modifier = Modifier.size(size * 0.48f)
         )
         if (!url.isNullOrBlank()) {
+            val request = remember(url, sizePx, context) {
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(sizePx, sizePx)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                colorFilter = if (monochromeFilter) ColorFilter.colorMatrix(grayscale) else null,
+                colorFilter = if (monochromeFilter) MonochromeColorFilter else null,
                 modifier = Modifier
                     .size(size)
                     .clip(shape)

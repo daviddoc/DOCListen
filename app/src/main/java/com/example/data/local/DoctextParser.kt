@@ -55,6 +55,9 @@ object DoctextParser {
             tags = tags,
             people = people,
             snippets = snippets,
+            normalizedTags = tags.map { it to normalizeForSearch(it) },
+            normalizedPeople = people.map { it to normalizeForSearch(it) },
+            normalizedSnippets = snippets.map { s -> s to normalizeForSearch("${s.title} ${s.content.take(120)}") },
             folderName = displayName,
             isLoaded = true
         )

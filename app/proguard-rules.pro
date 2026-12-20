@@ -1,21 +1,29 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# DOCListen R8 / ProGuard keep rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep line numbers for crash diagnostics
+-keepattributes SourceFile,LineNumberTable
+-keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Kotlin Metadata (required by Moshi KotlinJsonAdapterFactory and Kotlin reflection)
+-keep class kotlin.Metadata { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Moshi / Retrofit API models & remote DTOs
+-keep class com.example.data.remote.** { *; }
+-keep class com.example.data.model.** { *; }
+-keep class com.example.data.local.** { *; }
+
+# Keep WorkManager workers instantiated by reflection
+-keep class com.example.data.worker.** { *; }
+-keep public class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Keep Media3 / Playback Service
+-keep class com.example.player.** { *; }
+
+# Retrofit & OkHttp safe rules
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn retrofit2.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement

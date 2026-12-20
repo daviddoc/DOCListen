@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
@@ -35,9 +33,10 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +59,6 @@ import com.example.designsystem.InkUnderlineTabs
 import com.example.ui.components.InkListSkeleton
 import com.example.ui.components.InkMediaArtwork
 import com.example.ui.viewmodel.AsyncLoadState
-import kotlinx.coroutines.launch
 
 private enum class RadioTabMode(val label: String) {
     SPAIN("España"),
@@ -117,6 +115,8 @@ fun RadioScreen(
     favorites: List<RadioStationEntity>,
     recent: List<RadioStationEntity>,
     activeMediaId: String?,
+    onEnsureSpainLoaded: () -> Unit = {},
+    onEnsureExploreLoaded: () -> Unit = {},
     onSearchSpain: (query: String, tag: String) -> Unit,
     onSearch: (query: String, tag: String, countryCode: String) -> Unit,
     onLoadTop: () -> Unit,
@@ -128,7 +128,6 @@ fun RadioScreen(
     modifier: Modifier = Modifier
 ) {
     val spacing = InkTheme.spacing
-    val scope = rememberCoroutineScope()
     val initialIndex = remember(defaultSection) {
         RadioTabMode.entries.indexOf(
             when (defaultSection) {
@@ -139,10 +138,13 @@ fun RadioScreen(
             }
         ).coerceAtLeast(0)
     }
-    val pagerState = rememberPagerState(initialPage = initialIndex) { RadioTabMode.entries.size }
-    LaunchedEffect(initialIndex) {
-        if (pagerState.currentPage != initialIndex) {
-            pagerState.scrollToPage(initialIndex)
+    var selectedTabIndex by rememberSaveable(initialIndex) { mutableIntStateOf(initialIndex) }
+
+    LaunchedEffect(selectedTabIndex) {
+        when (RadioTabMode.entries[selectedTabIndex]) {
+            RadioTabMode.SPAIN -> onEnsureSpainLoaded()
+            RadioTabMode.EXPLORE -> onEnsureExploreLoaded()
+            RadioTabMode.FAVORITES, RadioTabMode.RECENT -> Unit
         }
     }
 
@@ -173,8 +175,8 @@ fun RadioScreen(
     Column(modifier = modifier.fillMaxSize().testTag("radio_screen")) {
         InkUnderlineTabs(
             tabs = radioTabLabels,
-            selectedIndex = pagerState.currentPage,
-            onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+            selectedIndex = selectedTabIndex,
+            onSelect = { idx -> selectedTabIndex = idx },
             trailing = {
                 InkIconButton(
                     icon = Icons.Rounded.Add,
@@ -186,15 +188,12 @@ fun RadioScreen(
             }
         )
 
-        HorizontalPager(
-            state = pagerState,
-            userScrollEnabled = false,
-            beyondViewportPageCount = 1,
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-        ) { page ->
-            when (RadioTabMode.entries[page]) {
+        ) {
+            when (RadioTabMode.entries[selectedTabIndex]) {
                 RadioTabMode.SPAIN -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         InkSearchBar(
@@ -294,7 +293,7 @@ fun RadioScreen(
                             icon = Icons.Rounded.FavoriteBorder,
                             actionLabel = "Ver radios de España",
                             onActionClick = {
-                                scope.launch { pagerState.animateScrollToPage(RadioTabMode.entries.indexOf(RadioTabMode.SPAIN)) }
+                                selectedTabIndex = RadioTabMode.entries.indexOf(RadioTabMode.SPAIN)
                             }
                         )
                     } else {
@@ -302,8 +301,8 @@ fun RadioScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
-                            item { InkSectionHeader(title = "Mis emisoras guardadas") }
-                            items(favorites, key = { it.stationUuid }) { st ->
+                            item(contentType = "section_header") { InkSectionHeader(title = "Mis emisoras guardadas") }
+                            items(favorites, key = { it.stationUuid }, contentType = { "radio_row" }) { st ->
                                 RadioStationCard(
                                     name = st.name,
                                     subtitle = buildRadioSubtitle(st.country, st.tags, st.codec, st.bitrate),
@@ -330,8 +329,8 @@ fun RadioScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
-                            item { InkSectionHeader(title = "Sintonizadas recientemente") }
-                            items(recent, key = { it.stationUuid }) { st ->
+                            item(contentType = "section_header") { InkSectionHeader(title = "Sintonizadas recientemente") }
+                            items(recent, key = { it.stationUuid }, contentType = { "radio_row" }) { st ->
                                 RadioStationCard(
                                     name = st.name,
                                     subtitle = buildRadioSubtitle(st.country, st.tags, st.codec, st.bitrate),
@@ -449,8 +448,8 @@ private fun RemoteRadioListContent(
                         contentPadding = PaddingValues(bottom = 24.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        item { InkSectionHeader(title = sectionTitle) }
-                        items(state.data, key = { it.stationUuid }) { station ->
+                        item(contentType = "section_header") { InkSectionHeader(title = sectionTitle) }
+                        items(state.data, key = { it.stationUuid }, contentType = { "radio_row" }) { station ->
                             val isFav = station.stationUuid in favoriteIds
                             val isActive = station.stationUuid == activeMediaId
                             RadioStationCard(

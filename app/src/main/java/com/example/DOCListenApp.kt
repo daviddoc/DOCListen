@@ -2,6 +2,10 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.data.local.DOCListenDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.OpenAudioApis
@@ -13,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 
 class DOCListenContainer(application: Application) {
     val appContext: Context = application.applicationContext
@@ -23,7 +28,7 @@ class DOCListenContainer(application: Application) {
     val audioEngine: AudioEngineController = AudioEngineController(application, repository, preferences)
 }
 
-class DOCListenApp : Application() {
+class DOCListenApp : Application(), ImageLoaderFactory {
     lateinit var container: DOCListenContainer
         private set
 
@@ -42,5 +47,25 @@ class DOCListenApp : Application() {
                 )
             }
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient { container.apis.httpClient }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "coil_image_cache"))
+                    .maxSizeBytes(50L * 1024L * 1024L)
+                    .build()
+            }
+            .allowHardware(true)
+            .crossfade(false)
+            .respectCacheHeaders(false)
+            .build()
     }
 }

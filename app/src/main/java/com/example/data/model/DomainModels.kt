@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
 import com.example.designsystem.InkShapeStyle
 
 enum class MediaFormat(val label: String) {
@@ -83,6 +84,7 @@ enum class InboxSwipeAction(val label: String) {
     NONE("Desactivado")
 }
 
+@Immutable
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val shapeStyle: InkShapeStyle = InkShapeStyle.ROUNDED,
@@ -130,15 +132,20 @@ data class UserPreferences(
     val doctextFolderName: String = ""
 )
 
+@Immutable
 data class DoctextSnippet(
     val title: String,
     val content: String
 )
 
+@Immutable
 data class DoctextCatalog(
     val tags: List<String> = emptyList(),
     val people: List<String> = emptyList(),
     val snippets: List<DoctextSnippet> = emptyList(),
+    val normalizedTags: List<Pair<String, String>> = emptyList(),
+    val normalizedPeople: List<Pair<String, String>> = emptyList(),
+    val normalizedSnippets: List<Pair<DoctextSnippet, String>> = emptyList(),
     val folderName: String = "",
     val isLoaded: Boolean = false
 ) {
@@ -146,6 +153,7 @@ data class DoctextCatalog(
         get() = tags.isNotEmpty() || people.isNotEmpty() || snippets.isNotEmpty()
 }
 
+@Immutable
 data class ChapterItem(
     val index: Int,
     val title: String,
@@ -155,6 +163,7 @@ data class ChapterItem(
     val imageUrl: String? = null
 )
 
+@Immutable
 data class TranscriptCue(
     val startMs: Long,
     val endMs: Long,
@@ -162,6 +171,7 @@ data class TranscriptCue(
     val speaker: String? = null
 )
 
+@Immutable
 data class PlayableAudio(
     val mediaId: String,
     val format: MediaFormat,
@@ -181,6 +191,7 @@ data class PlayableAudio(
     val introSkipSec: Int = 0
 )
 
+@Immutable
 data class PodcastSearchResult(
     val feedUrl: String,
     val title: String,
@@ -191,6 +202,7 @@ data class PodcastSearchResult(
     val source: PodcastDirectorySource = PodcastDirectorySource.APPLE
 )
 
+@Immutable
 data class RadioStationPreview(
     val stationUuid: String,
     val name: String,
@@ -204,6 +216,7 @@ data class RadioStationPreview(
     val votes: Int
 )
 
+@Immutable
 data class LibriVoxBookPreview(
     val id: String,
     val title: String,
@@ -220,6 +233,7 @@ data class LibriVoxBookPreview(
     val artworkUrl: String = ""
 )
 
+@Immutable
 data class ListeningSummary(
     val totalSeconds: Long = 0L,
     val savedSeconds: Long = 0L,
@@ -229,6 +243,7 @@ data class ListeningSummary(
     val activeDays: Int = 0
 )
 
+@Immutable
 data class AppUpdateInfo(
     val latestVersionCode: Int,
     val latestVersionName: String,
@@ -239,6 +254,7 @@ data class AppUpdateInfo(
     val isUpdateAvailable: Boolean
 )
 
+@Immutable
 sealed interface AppUpdateCheckState {
     data object Idle : AppUpdateCheckState
     data object Checking : AppUpdateCheckState

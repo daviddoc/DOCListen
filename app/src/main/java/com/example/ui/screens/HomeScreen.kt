@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -71,8 +72,12 @@ fun HomeScreen(
 ) {
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    val activeBooks = audiobooks.filter { it.currentPositionMs > 0 || it.lastPlayedAt > 0 }.take(4)
-    val quickRadios = (favoriteRadios + recentRadios).distinctBy { it.stationUuid }.take(8)
+    val activeBooks = remember(audiobooks) {
+        audiobooks.filter { it.currentPositionMs > 0 || it.lastPlayedAt > 0 }.take(4)
+    }
+    val quickRadios = remember(favoriteRadios, recentRadios) {
+        (favoriteRadios + recentRadios).distinctBy { it.stationUuid }.take(8)
+    }
     val isLibraryEmpty = inProgressEpisodes.isEmpty() && audiobooks.isEmpty() && quickRadios.isEmpty() && inboxEpisodes.isEmpty()
 
     LazyColumn(
@@ -80,7 +85,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         // Editorial Masthead Summary Card
-        item {
+        item(contentType = "masthead") {
             Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 8.dp)) {
                 InkCard(emphasized = true) {
                     Row(
@@ -170,8 +175,8 @@ fun HomeScreen(
 
         // Continue Listening (Podcasts & Audiobooks)
         if (inProgressEpisodes.isNotEmpty() || activeBooks.isNotEmpty()) {
-            item { InkSectionHeader(title = "Seguir escuchando") }
-            items(inProgressEpisodes.take(3), key = { "prog_ep_${it.guid}" }) { ep ->
+            item(contentType = "section_header") { InkSectionHeader(title = "Seguir escuchando") }
+            items(inProgressEpisodes.take(3), key = { "prog_ep_${it.guid}" }, contentType = { "progress_episode" }) { ep ->
                 val progress = if (ep.durationMs > 0) ep.positionMs.toFloat() / ep.durationMs else 0f
                 Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
                     InkCard(onClick = { onPlayEpisode(ep) }) {
@@ -211,7 +216,7 @@ fun HomeScreen(
                     }
                 }
             }
-            items(activeBooks.take(2), key = { "prog_book_${it.id}" }) { book ->
+            items(activeBooks.take(2), key = { "prog_book_${it.id}" }, contentType = { "progress_book" }) { book ->
                 Column(modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 5.dp)) {
                     InkCard(onClick = { onOpenAudiobook(book.id) }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

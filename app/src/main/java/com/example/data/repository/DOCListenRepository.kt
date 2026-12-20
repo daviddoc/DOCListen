@@ -38,8 +38,13 @@ import com.example.data.remote.OpenAudioApis
 import com.example.data.remote.OpmlFeedEntry
 import com.example.data.remote.RssAndOpmlParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -209,7 +214,7 @@ class DOCListenRepository(
                     parsed.podcast
                 }
                 db.podcastDao().upsert(mergedPodcast)
-                val existingGuids = db.episodeDao().observeByPodcast(cleanUrl).first().map { it.guid }.toSet()
+                val existingGuids = db.episodeDao().getGuidsByPodcast(cleanUrl).toHashSet()
                 db.episodeDao().insertIgnore(parsed.episodes)
                 val brandNewEpisodes = parsed.episodes.filter { it.guid !in existingGuids }
 
@@ -230,11 +235,17 @@ class DOCListenRepository(
 
     suspend fun refreshAllPodcasts(wifiOnly: Boolean): Int = withContext(Dispatchers.IO) {
         val feeds = db.podcastDao().getAllOnce()
-        var refreshed = 0
-        for (feed in feeds) {
-            if (subscribeToPodcastRss(feed.feedUrl, wifiOnly).isSuccess) refreshed++
+        if (feeds.isEmpty()) return@withContext 0
+        val semaphore = Semaphore(permits = 5)
+        coroutineScope {
+            feeds.map { feed ->
+                async {
+                    semaphore.withPermit {
+                        if (subscribeToPodcastRss(feed.feedUrl, wifiOnly).isSuccess) 1 else 0
+                    }
+                }
+            }.awaitAll().sum()
         }
-        refreshed
     }
 
     suspend fun unsubscribePodcast(feedUrl: String) {
@@ -276,19 +287,32 @@ class DOCListenRepository(
     }
 
     suspend fun archiveBatchFromInbox(guids: List<String>) {
-        guids.forEach { db.episodeDao().setInInbox(it, false) }
+        if (guids.isEmpty()) return
+        guids.chunked(400).forEach { chunk -> db.episodeDao().setInInboxBatch(chunk, false) }
     }
 
     suspend fun unarchiveBatchFromInbox(guids: List<String>) {
-        guids.forEach { db.episodeDao().setInInbox(it, true) }
+        if (guids.isEmpty()) return
+        guids.chunked(400).forEach { chunk -> db.episodeDao().setInInboxBatch(chunk, true) }
     }
 
-    suspend fun markEpisodesPlayedBatch(guids: List<String>, played: Boolean, autoDeleteFile: Boolean) {
-        guids.forEach { markEpisodePlayed(it, played, autoDeleteFile) }
-    }
+    suspend fun markEpisodesPlayedBatch(guids: List<String>, played: Boolean, autoDeleteFile: Boolean) =
+        withContext(Dispatchers.IO) {
+            if (guids.isEmpty()) return@withContext
+            guids.chunked(400).forEach { chunk -> db.episodeDao().setPlayedBatch(chunk, played) }
+            if (played && autoDeleteFile) {
+                deleteEpisodeDownloadsBatch(guids)
+            }
+        }
 
-    suspend fun deleteEpisodeDownloadsBatch(guids: List<String>) {
-        guids.forEach { deleteEpisodeDownload(it) }
+    suspend fun deleteEpisodeDownloadsBatch(guids: List<String>) = withContext(Dispatchers.IO) {
+        if (guids.isEmpty()) return@withContext
+        guids.chunked(400).forEach { chunk ->
+            db.episodeDao().getLocalPathsByGuids(chunk).forEach { path ->
+                runCatching { File(path).delete() }
+            }
+            db.episodeDao().clearDownloadsBatch(chunk)
+        }
     }
 
     suspend fun toggleEpisodeFavorite(guid: String, favorite: Boolean) =

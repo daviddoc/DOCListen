@@ -208,32 +208,9 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     val currentRoute = backStackEntry?.destination?.route ?: RootTab.HOME.route
 
     val prefs by vm.preferences.collectAsStateWithLifecycle()
-    val playbackState by vm.playbackState.collectAsStateWithLifecycle()
-    val sleepTimerState by vm.sleepTimerState.collectAsStateWithLifecycle()
-    val favoriteRadios by vm.favoriteRadios.collectAsStateWithLifecycle()
-    val recentRadios by vm.recentRadios.collectAsStateWithLifecycle()
-    val subscribedPodcasts by vm.subscribedPodcasts.collectAsStateWithLifecycle()
-    val inboxEpisodes by vm.inboxEpisodes.collectAsStateWithLifecycle()
-    val downloadedEpisodes by vm.downloadedEpisodes.collectAsStateWithLifecycle()
-    val inProgressEpisodes by vm.inProgressEpisodes.collectAsStateWithLifecycle()
-    val audiobooks by vm.audiobooks.collectAsStateWithLifecycle()
-    val queueItems by vm.queueItems.collectAsStateWithLifecycle()
-    val allBookmarks by vm.allBookmarks.collectAsStateWithLifecycle()
-    val noteCountsByMedia by vm.noteCountsByMedia.collectAsStateWithLifecycle()
-    val noteCountsByAudiobook by vm.noteCountsByAudiobook.collectAsStateWithLifecycle()
-    val summary by vm.listeningSummary.collectAsStateWithLifecycle()
-    val spainRadios by vm.spainRadios.collectAsStateWithLifecycle()
-    val radioDiscovery by vm.radioDiscovery.collectAsStateWithLifecycle()
-    val podcastDiscovery by vm.podcastDiscovery.collectAsStateWithLifecycle()
-    val selectedPodcastDirectory by vm.selectedPodcastDirectory.collectAsStateWithLifecycle()
-    val libriVoxDiscovery by vm.libriVoxDiscovery.collectAsStateWithLifecycle()
-    val selectedAudiobookCatalog by vm.selectedAudiobookCatalog.collectAsStateWithLifecycle()
-    val searchState by vm.searchState.collectAsStateWithLifecycle()
+    val hasActivePlayback by vm.hasActivePlayback.collectAsStateWithLifecycle()
     val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
     val opmlCandidates by vm.opmlImportCandidates.collectAsStateWithLifecycle()
-    val isBusy by vm.isBusy.collectAsStateWithLifecycle()
-    val doctextCatalog by vm.doctextCatalog.collectAsStateWithLifecycle()
-    val appUpdateState by vm.appUpdateState.collectAsStateWithLifecycle()
 
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showAddPodcastRssDialog by rememberSaveable { mutableStateOf(false) }
@@ -469,7 +446,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                     },
                     bottomBar = {
                         val showBottomNav = isRootDestination && !useRail
-                        val showMini = playbackState.currentItem != null
+                        val showMini = hasActivePlayback
                         if (showBottomNav || showMini) {
                             Column(
                                 modifier = Modifier
@@ -478,14 +455,10 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     .then(if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier)
                             ) {
                                 if (showMini) {
-                                    InkMiniPlayer(
-                                        state = playbackState,
+                                    MiniPlayerHost(
+                                        vm = vm,
                                         horizontalSwipeEnabled = prefs.miniPlayerHorizontalSwipe,
-                                        onExpand = { showNowPlaying = true },
-                                        onTogglePlayPause = { vm.engine.togglePlayPause() },
-                                        onFastForward = { vm.engine.fastForward() },
-                                        onSwipePause = { vm.engine.pause() },
-                                        onDismiss = { vm.engine.stopAndDismiss() }
+                                        onExpand = { showNowPlaying = true }
                                     )
                                 }
                                 if (showBottomNav) {
@@ -513,6 +486,13 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                 .widthIn(max = 720.dp)
                         ) {
                             composable(RootTab.HOME.route) {
+                                val inProgressEpisodes by vm.inProgressEpisodes.collectAsStateWithLifecycle()
+                                val audiobooks by vm.audiobooks.collectAsStateWithLifecycle()
+                                val favoriteRadios by vm.favoriteRadios.collectAsStateWithLifecycle()
+                                val recentRadios by vm.recentRadios.collectAsStateWithLifecycle()
+                                val queueItems by vm.queueItems.collectAsStateWithLifecycle()
+                                val inboxEpisodes by vm.inboxEpisodes.collectAsStateWithLifecycle()
+                                val summary by vm.listeningSummary.collectAsStateWithLifecycle()
                                 HomeScreen(
                                     inProgressEpisodes = inProgressEpisodes,
                                     audiobooks = audiobooks,
@@ -535,13 +515,20 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             }
 
                             composable(RootTab.RADIO.route) {
+                                val spainRadios by vm.spainRadios.collectAsStateWithLifecycle()
+                                val radioDiscovery by vm.radioDiscovery.collectAsStateWithLifecycle()
+                                val favoriteRadios by vm.favoriteRadios.collectAsStateWithLifecycle()
+                                val recentRadios by vm.recentRadios.collectAsStateWithLifecycle()
+                                val activeMediaId by vm.activeMediaId.collectAsStateWithLifecycle()
                                 RadioScreen(
                                     defaultSection = prefs.defaultRadioSection,
                                     spainState = spainRadios,
                                     discoveryState = radioDiscovery,
                                     favorites = favoriteRadios,
                                     recent = recentRadios,
-                                    activeMediaId = playbackState.currentItem?.mediaId,
+                                    activeMediaId = activeMediaId,
+                                    onEnsureSpainLoaded = { vm.ensureSpainRadiosLoaded() },
+                                    onEnsureExploreLoaded = { vm.ensureTopRadiosLoaded() },
                                     onSearchSpain = { q, tag -> vm.loadSpainRadios(q, tag) },
                                     onSearch = { q, tag, cc -> vm.searchRadios(q, tag, cc) },
                                     onLoadTop = { vm.loadTopRadios() },
@@ -554,6 +541,14 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             }
 
                             composable(RootTab.PODCASTS.route) {
+                                val selectedPodcastDirectory by vm.selectedPodcastDirectory.collectAsStateWithLifecycle()
+                                val subscribedPodcasts by vm.subscribedPodcasts.collectAsStateWithLifecycle()
+                                val inboxEpisodes by vm.inboxEpisodes.collectAsStateWithLifecycle()
+                                val downloadedEpisodes by vm.downloadedEpisodes.collectAsStateWithLifecycle()
+                                val podcastDiscovery by vm.podcastDiscovery.collectAsStateWithLifecycle()
+                                val activeMediaId by vm.activeMediaId.collectAsStateWithLifecycle()
+                                val noteCountsByMedia by vm.noteCountsByMedia.collectAsStateWithLifecycle()
+                                val isBusy by vm.isBusy.collectAsStateWithLifecycle()
                                 PodcastsScreen(
                                     defaultSection = prefs.defaultPodcastSection,
                                     selectedDirectory = selectedPodcastDirectory,
@@ -564,9 +559,10 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     inboxEpisodes = inboxEpisodes,
                                     downloadedEpisodes = downloadedEpisodes,
                                     discoveryState = podcastDiscovery,
-                                    activeMediaId = playbackState.currentItem?.mediaId,
+                                    activeMediaId = activeMediaId,
                                     noteCounts = noteCountsByMedia,
                                     isBusy = isBusy,
+                                    onEnsureDiscoverLoaded = { vm.ensurePodcastDiscoveryLoaded() },
                                     onSearchPodcasts = { query, dir -> vm.searchPodcasts(query, dir) },
                                     onSubscribeRss = { vm.subscribePodcast(it) },
                                     onRefreshAll = { vm.refreshAllPodcasts() },
@@ -590,11 +586,16 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             }
 
                             composable(RootTab.AUDIOBOOKS.route) {
+                                val audiobooks by vm.audiobooks.collectAsStateWithLifecycle()
+                                val noteCountsByAudiobook by vm.noteCountsByAudiobook.collectAsStateWithLifecycle()
+                                val selectedAudiobookCatalog by vm.selectedAudiobookCatalog.collectAsStateWithLifecycle()
+                                val libriVoxDiscovery by vm.libriVoxDiscovery.collectAsStateWithLifecycle()
                                 AudiobooksScreen(
                                     shelfBooks = audiobooks,
                                     audiobookNoteCounts = noteCountsByAudiobook,
                                     selectedCatalog = selectedAudiobookCatalog,
                                     libriVoxState = libriVoxDiscovery,
+                                    onEnsureCatalogLoaded = { vm.ensureAudiobooksCatalogLoaded() },
                                     onOpenBookDetail = openAudiobookDetail,
                                     onPickLocalFolder = { folderPickerLauncher.launch(null) },
                                     onPickLocalFile = { singleAudioPickerLauncher.launch(arrayOf("audio/*")) },
@@ -615,10 +616,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                 val feedUrl = remember(raw) { URLDecoder.decode(raw, "UTF-8") }
                                 val podcast by vm.observePodcast(feedUrl).collectAsStateWithLifecycle(initialValue = null)
                                 val episodes by vm.observeEpisodes(feedUrl).collectAsStateWithLifecycle(initialValue = emptyList())
+                                val activeMediaId by vm.activeMediaId.collectAsStateWithLifecycle()
+                                val noteCountsByMedia by vm.noteCountsByMedia.collectAsStateWithLifecycle()
                                 PodcastDetailScreen(
                                     podcast = podcast,
                                     episodes = episodes,
-                                    activeMediaId = playbackState.currentItem?.mediaId,
+                                    activeMediaId = activeMediaId,
                                     noteCounts = noteCountsByMedia,
                                     fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     onBack = { navController.popBackStack() },
@@ -649,10 +652,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                 val bookId = remember(raw) { URLDecoder.decode(raw, "UTF-8") }
                                 val book by vm.observeAudiobook(bookId).collectAsStateWithLifecycle(initialValue = null)
                                 val chapters by vm.observeAudiobookChapters(bookId).collectAsStateWithLifecycle(initialValue = emptyList())
+                                val activeMediaId by vm.activeMediaId.collectAsStateWithLifecycle()
+                                val noteCountsByMedia by vm.noteCountsByMedia.collectAsStateWithLifecycle()
                                 AudiobookDetailScreen(
                                     book = book,
                                     chapters = chapters,
-                                    activeMediaId = playbackState.currentItem?.mediaId,
+                                    activeMediaId = activeMediaId,
                                     noteCounts = noteCountsByMedia,
                                     onBack = { navController.popBackStack() },
                                     onPlayBook = { b, chs, idx ->
@@ -665,9 +670,11 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             }
 
                             composable(ROUTE_QUEUE) {
+                                val queueItems by vm.queueItems.collectAsStateWithLifecycle()
+                                val currentSpeed by vm.playbackSpeed.collectAsStateWithLifecycle()
                                 QueueScreen(
                                     queueItems = queueItems,
-                                    currentSpeed = playbackState.speed,
+                                    currentSpeed = currentSpeed,
                                     fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     onBack = { navController.popBackStack() },
                                     onPlayItem = {
@@ -681,6 +688,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             }
 
                             composable(ROUTE_SEARCH) {
+                                val searchState by vm.searchState.collectAsStateWithLifecycle()
                                 SearchScreen(
                                     state = searchState,
                                     onBack = { navController.popBackStack() },
@@ -703,6 +711,10 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             }
 
                             composable(ROUTE_SETTINGS) {
+                                val doctextCatalog by vm.doctextCatalog.collectAsStateWithLifecycle()
+                                val summary by vm.listeningSummary.collectAsStateWithLifecycle()
+                                val allBookmarks by vm.allBookmarks.collectAsStateWithLifecycle()
+                                val appUpdateState by vm.appUpdateState.collectAsStateWithLifecycle()
                                 SettingsAndStatsScreen(
                                     prefs = prefs,
                                     doctextCatalog = doctextCatalog,
@@ -786,68 +798,17 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 targetOffsetY = { it / 3 }
             ) + fadeOut()
         ) {
-            val activeId = playbackState.currentItem?.mediaId.orEmpty()
-            val itemBookmarks by vm.observeBookmarks(activeId).collectAsStateWithLifecycle(initialValue = emptyList())
-            val isEpisodeDownloaded = remember(downloadedEpisodes, activeId) {
-                downloadedEpisodes.any { it.guid == activeId }
-            }
-            val isRadioFav = remember(favoriteRadios, activeId) {
-                favoriteRadios.any { it.stationUuid == activeId }
-            }
-            NowPlayingScreen(
-                playbackState = playbackState,
-                sleepState = sleepTimerState,
+            NowPlayingOverlayHost(
+                vm = vm,
                 prefs = prefs,
-                doctextCatalog = doctextCatalog,
-                bookmarks = itemBookmarks,
-                queueItems = queueItems,
-                isCurrentEpisodeDownloaded = isEpisodeDownloaded,
-                isCurrentRadioFavorite = isRadioFav,
                 onClose = { showNowPlaying = false },
                 onOpenPodcastSubscription = { feedUrl ->
                     showNowPlaying = false
                     openPodcastDetail(feedUrl)
                 },
-                onTogglePlayPause = { vm.engine.togglePlayPause() },
-                onPrevious = { vm.engine.previousTrackOrChapter() },
-                onNext = { vm.engine.nextTrackOrChapter() },
-                onRewind = { vm.engine.rewind() },
-                onForward = { vm.engine.fastForward() },
-                onRetry = { vm.engine.retryCurrent() },
-                onSeekTo = { vm.engine.seekTo(it) },
-                onToggleDownload = { vm.toggleCurrentEpisodeDownload() },
-                onExportCurrentPodcast = {
-                    if (activeId.isNotBlank()) {
-                        vm.findEpisodeForExport(activeId) { ep ->
-                            if (ep != null) episodeToExport = ep
-                        }
-                    }
-                },
-                onToggleRadioFavorite = { vm.toggleCurrentRadioFavorite() },
-                onSetSpeed = { vm.engine.setSpeed(it) },
-                onSetSkipSilence = { vm.engine.setSkipSilence(it) },
-                onSetVoiceBoost = { vm.engine.setVoiceBoost(it) },
-                onStartSleepMinutes = { vm.engine.sleepTimer.startMinutes(it) },
-                onStartSleepEndOfItem = { count -> vm.engine.sleepTimer.startEndOfItem(count) },
-                onExtendSleep = { vm.engine.sleepTimer.extendMinutes(10) },
-                onCancelSleep = { vm.engine.sleepTimer.cancel() },
-                onSelectChapter = { vm.engine.selectChapter(it) },
-                onAddBookmark = { label, note -> vm.addCurrentBookmark(label, note) },
-                onAddStudyNote = { posMs, label, note -> vm.addStudyNoteAt(posMs, label, note) },
-                onUpdateStudyNote = { vm.updateStudyNote(it) },
-                onDeleteBookmark = { vm.deleteBookmark(it) },
-                onExportStudyNotesMd = {
-                    val safeTitle = (playbackState.currentItem?.title ?: "notas")
-                        .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"), "_")
-                        .trim()
-                        .take(48)
-                        .ifBlank { "notas" }
-                    studyMarkdownExportLauncher.launch("${safeTitle}_notas.md")
-                },
-                onExportStudyBundle = { showStudyBundleExportDialog = true },
-                onPlayQueueItem = { vm.playQueueItem(it) },
-                onCancelAutoNext = { vm.engine.cancelAutoNext() },
-                onPlayAutoNextNow = { vm.engine.playPendingAutoNextNow() }
+                onRequestEpisodeExport = { ep -> episodeToExport = ep },
+                onLaunchStudyMarkdownExport = { filename -> studyMarkdownExportLauncher.launch(filename) },
+                onOpenStudyBundleExport = { showStudyBundleExportDialog = true }
             )
         }
 
@@ -1055,7 +1016,9 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
         }
 
         // Customizable Study Export Dialog: Separate files (.md / .vtt / audio) OR All-in-one ZIP
-        val currentStudyItem = playbackState.currentItem
+        val currentStudyItem = remember(showStudyBundleExportDialog) {
+            if (showStudyBundleExportDialog) vm.playbackState.value.currentItem else null
+        }
         if (showStudyBundleExportDialog && currentStudyItem != null) {
             val savedFolderUri = prefs.podcastExportFolderUri
             val savedFolderName = prefs.podcastExportFolderName.ifBlank { "Carpeta elegida" }
@@ -1350,4 +1313,102 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerHost(
+    vm: DOCListenViewModel,
+    horizontalSwipeEnabled: Boolean,
+    onExpand: () -> Unit
+) {
+    val playbackState by vm.playbackState.collectAsStateWithLifecycle()
+    if (playbackState.currentItem != null) {
+        InkMiniPlayer(
+            state = playbackState,
+            horizontalSwipeEnabled = horizontalSwipeEnabled,
+            onExpand = onExpand,
+            onTogglePlayPause = { vm.engine.togglePlayPause() },
+            onFastForward = { vm.engine.fastForward() },
+            onSwipePause = { vm.engine.pause() },
+            onDismiss = { vm.engine.stopAndDismiss() }
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingOverlayHost(
+    vm: DOCListenViewModel,
+    prefs: com.example.data.model.UserPreferences,
+    onClose: () -> Unit,
+    onOpenPodcastSubscription: (String) -> Unit,
+    onRequestEpisodeExport: (EpisodeEntity) -> Unit,
+    onLaunchStudyMarkdownExport: (String) -> Unit,
+    onOpenStudyBundleExport: () -> Unit
+) {
+    val playbackState by vm.playbackState.collectAsStateWithLifecycle()
+    val sleepTimerState by vm.sleepTimerState.collectAsStateWithLifecycle()
+    val downloadedEpisodes by vm.downloadedEpisodes.collectAsStateWithLifecycle()
+    val favoriteRadios by vm.favoriteRadios.collectAsStateWithLifecycle()
+    val doctextCatalog by vm.doctextCatalog.collectAsStateWithLifecycle()
+    val queueItems by vm.queueItems.collectAsStateWithLifecycle()
+    val activeId = playbackState.currentItem?.mediaId.orEmpty()
+    val itemBookmarks by vm.observeBookmarks(activeId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val isEpisodeDownloaded = remember(downloadedEpisodes, activeId) {
+        downloadedEpisodes.any { it.guid == activeId }
+    }
+    val isRadioFav = remember(favoriteRadios, activeId) {
+        favoriteRadios.any { it.stationUuid == activeId }
+    }
+    NowPlayingScreen(
+        playbackState = playbackState,
+        sleepState = sleepTimerState,
+        prefs = prefs,
+        doctextCatalog = doctextCatalog,
+        bookmarks = itemBookmarks,
+        queueItems = queueItems,
+        isCurrentEpisodeDownloaded = isEpisodeDownloaded,
+        isCurrentRadioFavorite = isRadioFav,
+        onClose = onClose,
+        onOpenPodcastSubscription = onOpenPodcastSubscription,
+        onTogglePlayPause = { vm.engine.togglePlayPause() },
+        onPrevious = { vm.engine.previousTrackOrChapter() },
+        onNext = { vm.engine.nextTrackOrChapter() },
+        onRewind = { vm.engine.rewind() },
+        onForward = { vm.engine.fastForward() },
+        onRetry = { vm.engine.retryCurrent() },
+        onSeekTo = { vm.engine.seekTo(it) },
+        onToggleDownload = { vm.toggleCurrentEpisodeDownload() },
+        onExportCurrentPodcast = {
+            if (activeId.isNotBlank()) {
+                vm.findEpisodeForExport(activeId) { ep ->
+                    if (ep != null) onRequestEpisodeExport(ep)
+                }
+            }
+        },
+        onToggleRadioFavorite = { vm.toggleCurrentRadioFavorite() },
+        onSetSpeed = { vm.engine.setSpeed(it) },
+        onSetSkipSilence = { vm.engine.setSkipSilence(it) },
+        onSetVoiceBoost = { vm.engine.setVoiceBoost(it) },
+        onStartSleepMinutes = { vm.engine.sleepTimer.startMinutes(it) },
+        onStartSleepEndOfItem = { count -> vm.engine.sleepTimer.startEndOfItem(count) },
+        onExtendSleep = { vm.engine.sleepTimer.extendMinutes(10) },
+        onCancelSleep = { vm.engine.sleepTimer.cancel() },
+        onSelectChapter = { vm.engine.selectChapter(it) },
+        onAddBookmark = { label, note -> vm.addCurrentBookmark(label, note) },
+        onAddStudyNote = { posMs, label, note -> vm.addStudyNoteAt(posMs, label, note) },
+        onUpdateStudyNote = { vm.updateStudyNote(it) },
+        onDeleteBookmark = { vm.deleteBookmark(it) },
+        onExportStudyNotesMd = {
+            val safeTitle = (playbackState.currentItem?.title ?: "notas")
+                .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"), "_")
+                .trim()
+                .take(48)
+                .ifBlank { "notas" }
+            onLaunchStudyMarkdownExport("${safeTitle}_notas.md")
+        },
+        onExportStudyBundle = onOpenStudyBundleExport,
+        onPlayQueueItem = { vm.playQueueItem(it) },
+        onCancelAutoNext = { vm.engine.cancelAutoNext() },
+        onPlayAutoNextNow = { vm.engine.playPendingAutoNextNow() }
+    )
 }

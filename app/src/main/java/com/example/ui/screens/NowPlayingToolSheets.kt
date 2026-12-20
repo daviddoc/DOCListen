@@ -216,9 +216,26 @@ internal fun PlayerStudySheetContent(
     }
     val canAutoFollow = hasTimedCues || sortedBookmarks.isNotEmpty()
 
-    // Active study note: latest note whose positionMs <= current playback position (+0.5s tolerance)
+    // Active study note: binary search for latest note with positionMs <= current position (+0.5s tolerance)
     val activeNoteId = remember(sortedBookmarks, playbackState.positionMs) {
-        sortedBookmarks.lastOrNull { it.positionMs <= playbackState.positionMs + 500L }?.id
+        if (sortedBookmarks.isEmpty()) {
+            null
+        } else {
+            val targetMs = playbackState.positionMs + 500L
+            var lo = 0
+            var hi = sortedBookmarks.lastIndex
+            var best = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (sortedBookmarks[mid].positionMs <= targetMs) {
+                    best = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            if (best >= 0) sortedBookmarks[best].id else null
+        }
     }
 
     val timelineEntries = remember(playbackState.transcriptCues, sortedBookmarks, transcriptFilter, viewFilter, hasTimedCues) {
@@ -263,22 +280,50 @@ internal fun PlayerStudySheetContent(
     }
 
     val activeTimelineIndex = remember(timelineEntries, playbackState.positionMs, hasTimedCues, activeNoteId, viewFilter) {
-        if (viewFilter == 1 || !hasTimedCues) {
+        if (timelineEntries.isEmpty()) {
+            -1
+        } else if (viewFilter == 1 || !hasTimedCues) {
             if (activeNoteId == null) -1
             else timelineEntries.indexOfFirst { it is StudyTimelineEntry.Note && it.bookmark.id == activeNoteId }
         } else {
-            val nearNoteIdx = timelineEntries.indexOfFirst { entry ->
-                entry is StudyTimelineEntry.Note &&
-                    playbackState.positionMs in entry.bookmark.positionMs..(entry.bookmark.positionMs + 4000L)
-            }
-            if (nearNoteIdx >= 0) {
-                nearNoteIdx
-            } else {
-                timelineEntries.indexOfFirst { entry ->
-                    entry is StudyTimelineEntry.Cue &&
-                        entry.cue.endMs > entry.cue.startMs &&
-                        playbackState.positionMs in entry.cue.startMs..entry.cue.endMs
+            val pos = playbackState.positionMs
+            // Binary search for the last entry with sortMs <= pos
+            var lo = 0
+            var hi = timelineEntries.lastIndex
+            var upperIdx = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (timelineEntries[mid].sortMs <= pos) {
+                    upperIdx = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
                 }
+            }
+            if (upperIdx < 0) {
+                -1
+            } else {
+                // Scan a tiny local window backward (usually 1-4 items) for a note within 4s or matching cue span
+                var nearNoteIdx = -1
+                var cueIdx = -1
+                var i = upperIdx
+                while (i >= 0 && pos - timelineEntries[i].sortMs <= 120_000L) {
+                    val entry = timelineEntries[i]
+                    if (entry is StudyTimelineEntry.Note &&
+                        pos in entry.bookmark.positionMs..(entry.bookmark.positionMs + 4000L)
+                    ) {
+                        nearNoteIdx = i
+                        break
+                    }
+                    if (cueIdx < 0 && entry is StudyTimelineEntry.Cue &&
+                        entry.cue.endMs > entry.cue.startMs &&
+                        pos in entry.cue.startMs..entry.cue.endMs
+                    ) {
+                        cueIdx = i
+                    }
+                    i--
+                }
+                if (nearNoteIdx >= 0) nearNoteIdx else cueIdx
             }
         }
     }

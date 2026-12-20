@@ -100,6 +100,21 @@ interface EpisodeDao {
     @Query("UPDATE episodes SET isFavorite = :favorite WHERE guid = :guid")
     suspend fun setFavorite(guid: String, favorite: Boolean)
 
+    @Query("SELECT guid FROM episodes WHERE podcastFeedUrl = :feedUrl")
+    suspend fun getGuidsByPodcast(feedUrl: String): List<String>
+
+    @Query("SELECT localFilePath FROM episodes WHERE guid IN (:guids) AND localFilePath IS NOT NULL")
+    suspend fun getLocalPathsByGuids(guids: List<String>): List<String>
+
+    @Query("UPDATE episodes SET isInInbox = :inInbox WHERE guid IN (:guids)")
+    suspend fun setInInboxBatch(guids: List<String>, inInbox: Boolean)
+
+    @Query("UPDATE episodes SET isPlayed = :played, isInInbox = 0, positionMs = CASE WHEN :played = 1 THEN 0 ELSE positionMs END WHERE guid IN (:guids)")
+    suspend fun setPlayedBatch(guids: List<String>, played: Boolean)
+
+    @Query("UPDATE episodes SET downloadStatus = 'NONE', downloadProgress = 0, localFilePath = NULL WHERE guid IN (:guids)")
+    suspend fun clearDownloadsBatch(guids: List<String>)
+
     @Query("UPDATE episodes SET downloadStatus = :status, downloadProgress = :progress, localFilePath = :localPath WHERE guid = :guid")
     suspend fun updateDownload(guid: String, status: String, progress: Int, localPath: String?)
 }

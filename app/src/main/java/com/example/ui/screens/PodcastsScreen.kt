@@ -22,8 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,9 +59,10 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,7 +99,6 @@ import com.example.ui.components.InkMediaArtwork
 import com.example.ui.components.InkProgressBar
 import com.example.ui.components.formatDurationMs
 import com.example.ui.viewmodel.AsyncLoadState
-import kotlinx.coroutines.launch
 
 private enum class PodcastTabMode(val label: String) {
     INBOX("Bandeja"),
@@ -134,6 +132,7 @@ fun PodcastsScreen(
     activeMediaId: String?,
     noteCounts: Map<String, Int> = emptyMap(),
     isBusy: Boolean,
+    onEnsureDiscoverLoaded: () -> Unit = {},
     onSearchPodcasts: (String, PodcastDirectorySource) -> Unit,
     onSubscribeRss: (String) -> Unit,
     onRefreshAll: () -> Unit,
@@ -155,7 +154,6 @@ fun PodcastsScreen(
 ) {
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    val scope = rememberCoroutineScope()
     val initialIndex = remember(defaultSection) {
         PodcastTabMode.entries.indexOf(
             when (defaultSection) {
@@ -166,19 +164,17 @@ fun PodcastsScreen(
             }
         ).coerceAtLeast(0)
     }
-    val pagerState = rememberPagerState(initialPage = initialIndex) { PodcastTabMode.entries.size }
-    LaunchedEffect(initialIndex) {
-        if (pagerState.currentPage != initialIndex) {
-            pagerState.scrollToPage(initialIndex)
-        }
-    }
+    var selectedTabIndex by rememberSaveable(initialIndex) { mutableIntStateOf(initialIndex) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedGuids by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selectionMode = selectedGuids.isNotEmpty()
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(selectedTabIndex) {
         selectedGuids = emptySet()
+        if (PodcastTabMode.entries[selectedTabIndex] == PodcastTabMode.DISCOVER) {
+            onEnsureDiscoverLoaded()
+        }
     }
 
     BackHandler(enabled = selectionMode) {
@@ -206,8 +202,8 @@ fun PodcastsScreen(
     Column(modifier = modifier.fillMaxSize().testTag("podcasts_screen")) {
         InkUnderlineTabs(
             tabs = tabLabels,
-            selectedIndex = pagerState.currentPage,
-            onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+            selectedIndex = selectedTabIndex,
+            onSelect = { idx -> selectedTabIndex = idx },
             trailing = {
                 InkIconButton(
                     icon = Icons.Rounded.Refresh,
@@ -220,23 +216,19 @@ fun PodcastsScreen(
             }
         )
 
-        // Only the tab bar scrolls horizontally; body swipe is disabled so episode swipe gestures never conflict
-        HorizontalPager(
-            state = pagerState,
-            userScrollEnabled = false,
-            beyondViewportPageCount = 1,
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-        ) { page ->
-            when (PodcastTabMode.entries[page]) {
+        ) {
+            when (PodcastTabMode.entries[selectedTabIndex]) {
                 PodcastTabMode.INBOX -> {
                     val inboxPullState = rememberPullToRefreshState()
                     val selectedInboxList = remember(inboxEpisodes, selectedGuids) {
                         inboxEpisodes.filter { it.guid in selectedGuids }
                     }
                     Column(modifier = Modifier.fillMaxSize()) {
-                        if (selectionMode && pagerState.currentPage == page) {
+                        if (selectionMode) {
                             EpisodeMultiSelectBar(
                                 selectedCount = selectedInboxList.size,
                                 totalCount = inboxEpisodes.size,
@@ -310,7 +302,7 @@ fun PodcastsScreen(
                                         actionLabel = if (subscriptions.isEmpty()) "Descubrir podcasts" else "Actualizar feeds",
                                         onActionClick = {
                                             if (subscriptions.isEmpty()) {
-                                                scope.launch { pagerState.animateScrollToPage(PodcastTabMode.entries.indexOf(PodcastTabMode.DISCOVER)) }
+                                                selectedTabIndex = PodcastTabMode.entries.indexOf(PodcastTabMode.DISCOVER)
                                             } else {
                                                 onRefreshAll()
                                             }
@@ -322,8 +314,8 @@ fun PodcastsScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(bottom = 24.dp)
                                 ) {
-                                    item { InkSectionHeader(title = "Bandeja estilo AntennaPod") }
-                                    items(inboxEpisodes, key = { it.guid }) { ep ->
+                                    item(contentType = "section_header") { InkSectionHeader(title = "Bandeja estilo AntennaPod") }
+                                    items(inboxEpisodes, key = { it.guid }, contentType = { "inbox_episode" }) { ep ->
                                         val isSelected = ep.guid in selectedGuids
                                         val swipeEnabled = !selectionMode && (
                                             inboxSwipeRightAction != InboxSwipeAction.NONE ||
@@ -344,15 +336,10 @@ fun PodcastsScreen(
                                                         InboxSwipeAction.MARK_PLAYED -> onMarkInboxPlayed(ep.guid)
                                                         InboxSwipeAction.NONE -> Unit
                                                     }
-                                                    // Always return false so the row never locks into the swiped state when Undo restores it
+                                                    // Always return false so the row settles immediately without locking
                                                     false
                                                 }
                                             )
-                                            LaunchedEffect(ep.guid, inboxEpisodes.size) {
-                                                if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
-                                                    dismissState.reset()
-                                                }
-                                            }
                                             SwipeToDismissBox(
                                                 state = dismissState,
                                                 enableDismissFromStartToEnd = inboxSwipeRightAction != InboxSwipeAction.NONE,
@@ -482,7 +469,7 @@ fun PodcastsScreen(
                                     icon = Icons.Rounded.Podcasts,
                                     actionLabel = "Explorar directorio",
                                     onActionClick = {
-                                        scope.launch { pagerState.animateScrollToPage(PodcastTabMode.entries.indexOf(PodcastTabMode.DISCOVER)) }
+                                        selectedTabIndex = PodcastTabMode.entries.indexOf(PodcastTabMode.DISCOVER)
                                     }
                                 )
                             }
@@ -491,8 +478,8 @@ fun PodcastsScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 24.dp)
                             ) {
-                                item { InkSectionHeader(title = "Mis suscripciones RSS") }
-                                items(subscriptions, key = { it.feedUrl }) { pod ->
+                                item(contentType = "section_header") { InkSectionHeader(title = "Mis suscripciones RSS") }
+                                items(subscriptions, key = { it.feedUrl }, contentType = { "podcast_sub" }) { pod ->
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         Row(
                                             modifier = Modifier
@@ -549,7 +536,7 @@ fun PodcastsScreen(
                         downloadedEpisodes.filter { it.guid in selectedGuids }
                     }
                     Column(modifier = Modifier.fillMaxSize()) {
-                        if (selectionMode && pagerState.currentPage == page) {
+                        if (selectionMode) {
                             EpisodeMultiSelectBar(
                                 selectedCount = selectedDownloads.size,
                                 totalCount = downloadedEpisodes.size,
@@ -595,8 +582,8 @@ fun PodcastsScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 24.dp)
                             ) {
-                                item { InkSectionHeader(title = "Almacenamiento offline") }
-                                items(downloadedEpisodes, key = { it.guid }) { ep ->
+                                item(contentType = "section_header") { InkSectionHeader(title = "Almacenamiento offline") }
+                                items(downloadedEpisodes, key = { it.guid }, contentType = { "downloaded_episode" }) { ep ->
                                     PodcastEpisodeCard(
                                         episode = ep,
                                         isPlayingHere = ep.guid == activeMediaId,
@@ -698,8 +685,8 @@ fun PodcastsScreen(
                                             modifier = Modifier.fillMaxSize(),
                                             contentPadding = PaddingValues(bottom = 24.dp)
                                         ) {
-                                            item { InkSectionHeader(title = "Directorio ${selectedDirectory.label}") }
-                                            items(discoveryState.data, key = { it.feedUrl }) { result ->
+                                            item(contentType = "section_header") { InkSectionHeader(title = "Directorio ${selectedDirectory.label}") }
+                                            items(discoveryState.data, key = { it.feedUrl }, contentType = { "discover_podcast" }) { result ->
                                                 val isSub = result.feedUrl in subscribedUrls
                                                 Column(modifier = Modifier.fillMaxWidth()) {
                                                     Row(

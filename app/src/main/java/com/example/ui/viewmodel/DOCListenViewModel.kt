@@ -88,6 +88,22 @@ class DOCListenViewModel(
     val playbackState: StateFlow<PlaybackUiState> = engine.playbackState
     val sleepTimerState: StateFlow<SleepTimerState> = engine.sleepTimer.state
 
+    // Low-frequency derived playback flows so screens don't recompose on every 1s position tick
+    val activeMediaId: StateFlow<String?> = playbackState
+        .map { it.currentItem?.mediaId }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val hasActivePlayback: StateFlow<Boolean> = playbackState
+        .map { it.currentItem != null }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val playbackSpeed: StateFlow<Float> = playbackState
+        .map { it.speed }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.0f)
+
     val favoriteRadios: StateFlow<List<RadioStationEntity>> = repo.favoriteRadios
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -162,10 +178,6 @@ class DOCListenViewModel(
     val appUpdateState: StateFlow<AppUpdateCheckState> = _appUpdateState.asStateFlow()
 
     init {
-        loadSpainRadios()
-        loadTopRadios()
-        searchPodcasts("", PodcastDirectorySource.FYYD)
-        loadLibriVoxCatalog("", AudiobookCatalogSource.ARCHIVE_ES)
         viewModelScope.launch {
             prefsRepo.preferencesFlow
                 .map { it.doctextFolderUri to it.doctextFolderName }
@@ -201,6 +213,30 @@ class DOCListenViewModel(
     fun observeBookmarks(mediaId: String): Flow<List<BookmarkEntity>> = repo.observeBookmarksForMedia(mediaId)
 
     // --- Radio Actions ---
+    fun ensureSpainRadiosLoaded() {
+        if (_spainRadios.value is AsyncLoadState.Idle) {
+            loadSpainRadios()
+        }
+    }
+
+    fun ensureTopRadiosLoaded() {
+        if (_radioDiscovery.value is AsyncLoadState.Idle) {
+            loadTopRadios()
+        }
+    }
+
+    fun ensurePodcastDiscoveryLoaded() {
+        if (_podcastDiscovery.value is AsyncLoadState.Idle) {
+            searchPodcasts("", _selectedPodcastDirectory.value)
+        }
+    }
+
+    fun ensureAudiobooksCatalogLoaded() {
+        if (_libriVoxDiscovery.value is AsyncLoadState.Idle) {
+            loadLibriVoxCatalog("", _selectedAudiobookCatalog.value)
+        }
+    }
+
     fun loadSpainRadios(query: String = "", tag: String = "") {
         viewModelScope.launch {
             _spainRadios.value = AsyncLoadState.Loading

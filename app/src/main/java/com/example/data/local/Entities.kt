@@ -1,10 +1,12 @@
 package com.example.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+@Immutable
 @Entity(tableName = "radio_stations")
 data class RadioStationEntity(
     @PrimaryKey val stationUuid: String,
@@ -21,6 +23,7 @@ data class RadioStationEntity(
     val lastPlayedAt: Long = 0L
 )
 
+@Immutable
 @Entity(tableName = "podcasts")
 data class PodcastEntity(
     @PrimaryKey val feedUrl: String,
@@ -37,6 +40,7 @@ data class PodcastEntity(
     val lastRefreshedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(
     tableName = "episodes",
     foreignKeys = [
@@ -47,7 +51,13 @@ data class PodcastEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("podcastFeedUrl"), Index("publishedAt")]
+    indices = [
+        Index("podcastFeedUrl"),
+        Index("publishedAt"),
+        Index(value = ["isInInbox", "isPlayed", "publishedAt"], name = "idx_episodes_inbox_played_pub"),
+        Index(value = ["downloadStatus", "publishedAt"], name = "idx_episodes_dl_pub"),
+        Index(value = ["isPlayed", "positionMs", "lastPlayedAt"], name = "idx_episodes_progress")
+    ]
 )
 data class EpisodeEntity(
     @PrimaryKey val guid: String,
@@ -72,6 +82,7 @@ data class EpisodeEntity(
     val lastPlayedAt: Long = 0L
 )
 
+@Immutable
 @Entity(tableName = "audiobooks")
 data class AudiobookEntity(
     @PrimaryKey val id: String,
@@ -90,6 +101,7 @@ data class AudiobookEntity(
     val lastPlayedAt: Long = 0L
 )
 
+@Immutable
 @Entity(
     tableName = "audiobook_chapters",
     foreignKeys = [
@@ -114,6 +126,7 @@ data class AudiobookChapterEntity(
     val startOffsetMs: Long = 0L
 )
 
+@Immutable
 @Entity(tableName = "queue_items")
 data class QueueItemEntity(
     @PrimaryKey val mediaId: String,
@@ -129,6 +142,7 @@ data class QueueItemEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "bookmarks", indices = [Index("mediaId")])
 data class BookmarkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -141,6 +155,7 @@ data class BookmarkEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(
     tableName = "listening_stats",
     primaryKeys = ["dateEpochDay", "format"]

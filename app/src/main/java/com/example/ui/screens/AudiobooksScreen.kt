@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
@@ -27,10 +25,12 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +56,6 @@ import com.example.ui.components.InkListSkeleton
 import com.example.ui.components.InkMediaArtwork
 import com.example.ui.components.formatDurationMs
 import com.example.ui.viewmodel.AsyncLoadState
-import kotlinx.coroutines.launch
 
 private enum class AudiobookTabMode(val label: String) {
     SHELF("Mi Estantería"),
@@ -70,6 +69,7 @@ fun AudiobooksScreen(
     selectedCatalog: AudiobookCatalogSource,
     libriVoxState: AsyncLoadState<List<LibriVoxBookPreview>>,
     audiobookNoteCounts: Map<String, Int> = emptyMap(),
+    onEnsureCatalogLoaded: () -> Unit = {},
     onOpenBookDetail: (String) -> Unit,
     onPickLocalFolder: () -> Unit,
     onPickLocalFile: () -> Unit,
@@ -79,9 +79,14 @@ fun AudiobooksScreen(
 ) {
     val spacing = InkTheme.spacing
     val colors = InkTheme.colors
-    val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0) { AudiobookTabMode.entries.size }
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+
+    LaunchedEffect(selectedTabIndex) {
+        if (AudiobookTabMode.entries[selectedTabIndex] == AudiobookTabMode.CATALOGS) {
+            onEnsureCatalogLoaded()
+        }
+    }
 
     val importedIds = remember(shelfBooks) { shelfBooks.map { it.id }.toSet() }
 
@@ -95,19 +100,16 @@ fun AudiobooksScreen(
     Column(modifier = modifier.fillMaxSize().testTag("audiobooks_screen")) {
         InkUnderlineTabs(
             tabs = tabLabels,
-            selectedIndex = pagerState.currentPage,
-            onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } }
+            selectedIndex = selectedTabIndex,
+            onSelect = { idx -> selectedTabIndex = idx }
         )
 
-        HorizontalPager(
-            state = pagerState,
-            userScrollEnabled = false,
-            beyondViewportPageCount = 1,
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-        ) { page ->
-            when (AudiobookTabMode.entries[page]) {
+        ) {
+            when (AudiobookTabMode.entries[selectedTabIndex]) {
                 AudiobookTabMode.SHELF -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         // Local SAF Import Actions (zero broad storage permissions!)
@@ -137,9 +139,7 @@ fun AudiobooksScreen(
                                 icon = Icons.AutoMirrored.Rounded.MenuBook,
                                 actionLabel = "Explorar catálogos",
                                 onActionClick = {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(AudiobookTabMode.entries.indexOf(AudiobookTabMode.CATALOGS))
-                                    }
+                                    selectedTabIndex = AudiobookTabMode.entries.indexOf(AudiobookTabMode.CATALOGS)
                                 }
                             )
                         } else {
@@ -147,8 +147,8 @@ fun AudiobooksScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 24.dp)
                             ) {
-                                item { InkSectionHeader(title = "Mis audiolibros") }
-                                items(shelfBooks, key = { it.id }) { book ->
+                                item(contentType = "section_header") { InkSectionHeader(title = "Mis audiolibros") }
+                                items(shelfBooks, key = { it.id }, contentType = { "shelf_book" }) { book ->
                                     val sourceBadge = when (book.sourceType) {
                                         AudiobookSource.LOCAL_SAF.name -> "LOCAL"
                                         AudiobookSource.INTERNET_ARCHIVE.name -> "ARCHIVE"
@@ -271,8 +271,8 @@ fun AudiobooksScreen(
                                             modifier = Modifier.fillMaxSize(),
                                             contentPadding = PaddingValues(bottom = 24.dp)
                                         ) {
-                                            item { InkSectionHeader(title = "Dominio público • ${selectedCatalog.label}") }
-                                            items(libriVoxState.data, key = { it.id }) { item ->
+                                            item(contentType = "section_header") { InkSectionHeader(title = "Dominio público • ${selectedCatalog.label}") }
+                                            items(libriVoxState.data, key = { it.id }, contentType = { "catalog_book" }) { item ->
                                                 val alreadyAdded = item.id in importedIds
                                                 val sourceTag = if (item.source == AudiobookSource.INTERNET_ARCHIVE) "ARCHIVE" else "LIBRIVOX"
                                                 Column(modifier = Modifier.fillMaxWidth()) {

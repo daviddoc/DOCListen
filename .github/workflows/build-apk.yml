@@ -61,7 +61,7 @@ jobs:
           fi
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from" || true
 
-      - name: Build Debug APK
+      - name: Build Optimized APK (R8)
         id: build_apk
         run: |
           VERSION_CODE=$((100 + ${{ github.run_number }}))
@@ -73,14 +73,14 @@ jobs:
 
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleDebug -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
+            ./gradlew :app:assembleOptimized -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
           else
-            gradle :app:assembleDebug -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
+            gradle :app:assembleOptimized -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
           fi
 
-          APK_SOURCE="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          APK_SOURCE="$(find app/build/outputs/apk/optimized -maxdepth 1 -name '*.apk' | head -n 1)"
           if [ -z "$APK_SOURCE" ]; then
-            echo "No APK found in app/build/outputs/apk/debug" >&2
+            echo "No APK found in app/build/outputs/apk/optimized" >&2
             exit 1
           fi
           cp "$APK_SOURCE" DOCListen-latest.apk

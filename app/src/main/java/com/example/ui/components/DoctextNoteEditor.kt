@@ -118,15 +118,17 @@ fun DoctextNoteEditor(
         detectActiveTrigger(value, suppressedTriggers)
     }
 
-    val normalizedTags = remember(catalog.tags) {
-        catalog.tags.map { it to DoctextParser.normalizeForSearch(it) }
+    val normalizedTags = remember(catalog) {
+        catalog.normalizedTags.ifEmpty { catalog.tags.map { it to DoctextParser.normalizeForSearch(it) } }
     }
-    val normalizedPeople = remember(catalog.people) {
-        catalog.people.map { it to DoctextParser.normalizeForSearch(it) }
+    val normalizedPeople = remember(catalog) {
+        catalog.normalizedPeople.ifEmpty { catalog.people.map { it to DoctextParser.normalizeForSearch(it) } }
     }
-    val normalizedSnippets = remember(catalog.snippets) {
-        catalog.snippets.map { snippet ->
-            snippet to DoctextParser.normalizeForSearch("${snippet.title} ${snippet.content.take(120)}")
+    val normalizedSnippets = remember(catalog) {
+        catalog.normalizedSnippets.ifEmpty {
+            catalog.snippets.map { snippet ->
+                snippet to DoctextParser.normalizeForSearch("${snippet.title} ${snippet.content.take(120)}")
+            }
         }
     }
 
