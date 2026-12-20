@@ -69,6 +69,7 @@ fun AudiobooksScreen(
     shelfBooks: List<AudiobookEntity>,
     selectedCatalog: AudiobookCatalogSource,
     libriVoxState: AsyncLoadState<List<LibriVoxBookPreview>>,
+    audiobookNoteCounts: Map<String, Int> = emptyMap(),
     onOpenBookDetail: (String) -> Unit,
     onPickLocalFolder: () -> Unit,
     onPickLocalFile: () -> Unit,
@@ -168,6 +169,7 @@ fun AudiobooksScreen(
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
+                                                val bookNotes = audiobookNoteCounts[book.id] ?: 0
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     InkBadge(
                                                         text = sourceBadge,
@@ -177,6 +179,12 @@ fun AudiobooksScreen(
                                                         text = "CAP ${book.currentChapterIndex + 1}",
                                                         inverted = false
                                                     )
+                                                    if (bookNotes > 0) {
+                                                        InkBadge(
+                                                            text = if (bookNotes == 1) "1 NOTA" else "$bookNotes NOTAS",
+                                                            inverted = true
+                                                        )
+                                                    }
                                                 }
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 Text(

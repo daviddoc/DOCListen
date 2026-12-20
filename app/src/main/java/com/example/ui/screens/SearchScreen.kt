@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.local.BookmarkEntity
 import com.example.data.local.EpisodeEntity
 import com.example.data.local.RadioStationEntity
 import com.example.data.model.LibriVoxBookPreview
@@ -39,10 +41,12 @@ import com.example.designsystem.InkScreenScaffold
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
 import com.example.designsystem.InkTheme
+import com.example.ui.components.formatDurationMs
 import com.example.ui.viewmodel.UnifiedSearchState
 
 private enum class SearchScope(val label: String) {
     ALL("Todo"),
+    NOTES("Notas"),
     RADIO("Radio"),
     PODCASTS("Podcasts"),
     BOOKS("Audiolibros")
@@ -58,7 +62,8 @@ fun SearchScreen(
     onPlayLocalEpisode: (EpisodeEntity) -> Unit,
     onSubscribePodcast: (PodcastSearchResult) -> Unit,
     onOpenLocalBook: (String) -> Unit,
-    onImportLibriVox: (LibriVoxBookPreview) -> Unit
+    onImportLibriVox: (LibriVoxBookPreview) -> Unit,
+    onOpenNote: (BookmarkEntity) -> Unit = {}
 ) {
     val spacing = InkTheme.spacing
     var scope by remember { mutableStateOf(SearchScope.ALL) }
@@ -104,6 +109,21 @@ fun SearchScreen(
                 )
             } else {
                 LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
+                    if (scope == SearchScope.ALL || scope == SearchScope.NOTES) {
+                        if (state.localNotes.isNotEmpty()) {
+                            item { InkSectionHeader(title = "Notas de estudio (${state.localNotes.size})") }
+                            items(state.localNotes, key = { "sn_loc_${it.id}" }) { bm ->
+                                InkListRow(
+                                    title = "${formatDurationMs(bm.positionMs)} — ${bm.label}",
+                                    subtitle = "${bm.itemTitle}${if (bm.note.isNotBlank()) " • ${bm.note}" else ""}",
+                                    leadingIcon = Icons.Rounded.EditNote,
+                                    onClick = { onOpenNote(bm) },
+                                    modifier = Modifier.testTag("search_note_row_${bm.id}")
+                                )
+                            }
+                        }
+                    }
+
                     if (scope == SearchScope.ALL || scope == SearchScope.RADIO) {
                         if (state.localRadios.isNotEmpty() || state.remoteRadios.isNotEmpty()) {
                             item { InkSectionHeader(title = "Radio") }

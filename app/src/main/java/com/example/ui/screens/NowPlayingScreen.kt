@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Context
 import android.media.AudioManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -75,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
@@ -98,6 +102,7 @@ import com.example.data.model.UserPreferences
 import com.example.designsystem.InkBadge
 import com.example.designsystem.InkBottomSheetFrame
 import com.example.designsystem.InkCard
+import com.example.designsystem.InkCompactTag
 import com.example.designsystem.InkDashedDivider
 import com.example.designsystem.InkDialog
 import com.example.designsystem.InkEmptyState
@@ -144,6 +149,7 @@ fun NowPlayingScreen(
     onSelectChapter: (ChapterItem) -> Unit,
     onAddBookmark: (label: String, note: String) -> Unit,
     onAddStudyNote: (positionMs: Long, label: String, note: String) -> Unit = { _, label, note -> onAddBookmark(label, note) },
+    onUpdateStudyNote: (BookmarkEntity) -> Unit = {},
     onDeleteBookmark: (Long) -> Unit,
     onExportStudyNotesMd: () -> Unit = {},
     onExportStudyBundle: () -> Unit = {},
@@ -153,7 +159,43 @@ fun NowPlayingScreen(
 ) {
     var activeSheet by remember { mutableStateOf<PlayerToolSheet?>(null) }
     var showBookmarkDialog by remember { mutableStateOf(false) }
+    var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
     var capturedNotePositionMs by remember { mutableLongStateOf(0L) }
+    var autoPauseWhileWriting by remember { mutableStateOf(true) }
+    var resumeAfterNoteDialog by remember { mutableStateOf(false) }
+
+    val openNewStudyNote: () -> Unit = {
+        editingBookmark = null
+        capturedNotePositionMs = playbackState.positionMs
+        if (autoPauseWhileWriting && playbackState.isPlaying) {
+            onTogglePlayPause()
+            resumeAfterNoteDialog = true
+        } else {
+            resumeAfterNoteDialog = false
+        }
+        showBookmarkDialog = true
+    }
+
+    val openEditStudyNote: (BookmarkEntity) -> Unit = { bm ->
+        editingBookmark = bm
+        capturedNotePositionMs = bm.positionMs
+        resumeAfterNoteDialog = false
+        showBookmarkDialog = true
+    }
+
+    val closeNoteDialog: (Boolean) -> Unit = { rewindOnResume ->
+        showBookmarkDialog = false
+        editingBookmark = null
+        if (resumeAfterNoteDialog) {
+            resumeAfterNoteDialog = false
+            if (rewindOnResume) {
+                onSeekTo((capturedNotePositionMs - 2000L).coerceAtLeast(0L))
+            }
+            if (!playbackState.isPlaying) {
+                onTogglePlayPause()
+            }
+        }
+    }
 
     BackHandler(onBack = {
         if (activeSheet != null) {
@@ -281,10 +323,7 @@ fun NowPlayingScreen(
                         contentDescription = "Añadir nota de estudio en este segundo",
                         iconSize = 26.dp,
                         touchSize = 50.dp,
-                        onClick = {
-                            capturedNotePositionMs = playbackState.positionMs
-                            showBookmarkDialog = true
-                        },
+                        onClick = openNewStudyNote,
                         modifier = Modifier.testTag("player_add_bookmark_btn")
                     )
                 } else if (item != null) {
@@ -569,9 +608,65 @@ fun NowPlayingScreen(
                             }
                         }
 
-                        // 3. Progress Scrubber or Live Indicator
+                        // 3. Progress Scrubber or Live Indicator (with Live Synchronized Study Note Pill & Timeline Ticks)
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (!isRadio) {
+                                val sortedBookmarks = remember(bookmarks) {
+                                    bookmarks.sortedBy { it.positionMs }
+                                }
+                                val liveActiveNote = remember(sortedBookmarks, playbackState.positionMs) {
+                                    sortedBookmarks.lastOrNull {
+                                        playbackState.positionMs >= it.positionMs &&
+                                            playbackState.positionMs <= it.positionMs + 15_000L
+                                    }
+                                }
+                                if (liveActiveNote != null) {
+                                    val pillShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 6.dp)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .clip(pillShape)
+                                            .background(colors.ink.copy(alpha = 0.06f), pillShape)
+                                            .border(InkTheme.spacing.strokeStrong, colors.borderStrong, pillShape)
+                                            .clickable { activeSheet = PlayerToolSheet.NOTES }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag("player_live_active_note_pill"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        InkBadge(
+                                            text = "● ${formatDurationMs(liveActiveNote.positionMs)}",
+                                            inverted = true
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = liveActiveNote.label,
+                                                style = InkTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
+                                                color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (liveActiveNote.note.isNotBlank()) {
+                                                Text(
+                                                    text = liveActiveNote.note,
+                                                    style = InkTheme.typography.caption,
+                                                    color = colors.inkSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = "Ver notas sincronizadas",
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
                                 val maxDur = playbackState.durationMs.coerceAtLeast(1L)
                                 val sliderPos = playbackState.positionMs.coerceIn(0L, maxDur)
                                 Slider(
@@ -585,6 +680,35 @@ fun NowPlayingScreen(
                                     ),
                                     modifier = Modifier.fillMaxWidth().testTag("player_scrubber")
                                 )
+                                if (playbackState.durationMs > 0L && sortedBookmarks.isNotEmpty()) {
+                                    val tickColor = colors.ink
+                                    val railColor = colors.hairline
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp)
+                                            .height(7.dp)
+                                            .testTag("player_scrubber_note_ticks")
+                                    ) {
+                                        drawLine(
+                                            color = railColor,
+                                            start = Offset(0f, size.height / 2f),
+                                            end = Offset(size.width, size.height / 2f),
+                                            strokeWidth = 1.dp.toPx()
+                                        )
+                                        sortedBookmarks.forEach { bm ->
+                                            val frac = (bm.positionMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f)
+                                            val x = frac * size.width
+                                            drawLine(
+                                                color = tickColor,
+                                                start = Offset(x, 0f),
+                                                end = Offset(x, size.height),
+                                                strokeWidth = 2.5.dp.toPx()
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -811,14 +935,15 @@ fun NowPlayingScreen(
                             isRadio = isRadio,
                             showNotesHtml = item.showNotesHtml,
                             bookmarks = bookmarks,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onRewind = onRewind,
+                            onForward = onForward,
                             onSeekTo = onSeekTo,
                             onPreviousTrack = onPrevious,
                             onNextTrack = onNext,
                             onSelectChapter = onSelectChapter,
-                            onOpenAddStudyNote = {
-                                capturedNotePositionMs = playbackState.positionMs
-                                showBookmarkDialog = true
-                            },
+                            onOpenAddStudyNote = openNewStudyNote,
+                            onEditBookmark = openEditStudyNote,
                             onDeleteBookmark = onDeleteBookmark,
                             onExportStudyNotesMd = onExportStudyNotesMd,
                             onExportStudyBundle = onExportStudyBundle
@@ -837,10 +962,8 @@ fun NowPlayingScreen(
                                 onSeekTo(it)
                                 activeSheet = null
                             },
-                            onOpenAddBookmark = {
-                                capturedNotePositionMs = playbackState.positionMs
-                                showBookmarkDialog = true
-                            },
+                            onOpenAddBookmark = openNewStudyNote,
+                            onEditBookmark = openEditStudyNote,
                             onDeleteBookmark = onDeleteBookmark,
                             onExportStudyNotesMd = onExportStudyNotesMd,
                             onExportStudyBundle = onExportStudyBundle
@@ -872,33 +995,58 @@ fun NowPlayingScreen(
     }
 
     if (showBookmarkDialog && item != null) {
-        var timestampText by remember(capturedNotePositionMs) {
-            mutableStateOf(formatDurationMs(capturedNotePositionMs))
+        val existingBm = editingBookmark
+        var timestampText by remember(showBookmarkDialog, existingBm?.id, capturedNotePositionMs) {
+            mutableStateOf(formatDurationMs(existingBm?.positionMs ?: capturedNotePositionMs))
         }
-        var bmTitle by remember(capturedNotePositionMs) {
-            mutableStateOf("")
+        var bmTitle by remember(showBookmarkDialog, existingBm?.id, capturedNotePositionMs) {
+            mutableStateOf(existingBm?.label.orEmpty())
         }
-        var bmNote by remember(capturedNotePositionMs) {
-            mutableStateOf("")
+        var bmNote by remember(showBookmarkDialog, existingBm?.id, capturedNotePositionMs) {
+            mutableStateOf(existingBm?.note.orEmpty())
+        }
+        val quickStudyTags = remember {
+            listOf("Idea", "Definición", "Clave", "Duda", "Repasar", "Cita")
         }
         val noteBoxShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
         InkDialog(
-            title = "Nota de estudio",
-            onDismissRequest = { showBookmarkDialog = false },
+            title = if (existingBm != null) "Editar nota de estudio" else "Nueva nota de estudio",
+            onDismissRequest = { closeNoteDialog(false) },
             dismissText = "Cancelar",
-            confirmText = "Guardar",
+            confirmText = if (existingBm != null) "Actualizar" else "Guardar",
             onConfirm = {
-                val targetMs = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
+                val baseMs = existingBm?.positionMs ?: capturedNotePositionMs
+                val targetMs = parseTimestampToMs(timestampText) ?: baseMs
                 val finalTitle = bmTitle.trim().ifBlank { "Apunte ${formatDurationMs(targetMs)}" }
-                onAddStudyNote(targetMs, finalTitle, bmNote.trim())
-                showBookmarkDialog = false
+                if (existingBm != null) {
+                    onUpdateStudyNote(
+                        existingBm.copy(
+                            positionMs = targetMs,
+                            label = finalTitle,
+                            note = bmNote.trim()
+                        )
+                    )
+                    closeNoteDialog(false)
+                } else {
+                    onAddStudyNote(targetMs, finalTitle, bmNote.trim())
+                    closeNoteDialog(true)
+                }
             }
         ) {
             Text(
-                text = "Se guardará sincronizada en la línea de tiempo (como una transcripción) y podrás exportarla en Markdown (.md) junto al audio.",
+                text = "Se sincroniza en tiempo real y genera automáticamente su archivo transcript (.vtt). Exportable en .md, .vtt o ZIP con el audio.",
                 style = InkTheme.typography.caption,
                 color = colors.inkMuted
             )
+            if (existingBm == null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                InkCompactTag(
+                    label = if (autoPauseWhileWriting) "Pausa al escribir: Sí" else "Pausa al escribir: No",
+                    selected = autoPauseWhileWriting,
+                    onClick = { autoPauseWhileWriting = !autoPauseWhileWriting },
+                    modifier = Modifier.testTag("study_note_autopause_toggle")
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = "MINUTO Y SEGUNDO (MM:SS)",
@@ -906,12 +1054,59 @@ fun NowPlayingScreen(
                 color = colors.inkSecondary
             )
             Spacer(modifier = Modifier.height(4.dp))
-            InkSearchBar(
-                query = timestampText,
-                onQueryChange = { timestampText = it },
-                placeholder = "MM:SS o HH:MM:SS",
-                modifier = Modifier.testTag("study_note_timestamp_input")
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                InkCompactTag(
+                    label = "-5s",
+                    selected = false,
+                    onClick = {
+                        val cur = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
+                        timestampText = formatDurationMs((cur - 5_000L).coerceAtLeast(0L))
+                    },
+                    modifier = Modifier.testTag("study_note_minus_5s")
+                )
+                InkSearchBar(
+                    query = timestampText,
+                    onQueryChange = { timestampText = it },
+                    placeholder = "MM:SS",
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("study_note_timestamp_input")
+                )
+                InkCompactTag(
+                    label = "+5s",
+                    selected = false,
+                    onClick = {
+                        val cur = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
+                        val maxDur = playbackState.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                        timestampText = formatDurationMs((cur + 5_000L).coerceAtMost(maxDur))
+                    },
+                    modifier = Modifier.testTag("study_note_plus_5s")
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            // Quick 1-tap study tags
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(quickStudyTags) { tag ->
+                    val prefix = "[$tag]"
+                    val active = bmTitle.startsWith(prefix, ignoreCase = true)
+                    InkCompactTag(
+                        label = tag,
+                        selected = active,
+                        onClick = {
+                            bmTitle = if (active) {
+                                bmTitle.removePrefix(prefix).trimStart()
+                            } else {
+                                val stripped = bmTitle.replace(Regex("^\\[[^\\]]+]\\s*"), "")
+                                if (stripped.isBlank()) "$prefix " else "$prefix $stripped"
+                            }
+                        }
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             InkSearchBar(
                 query = bmTitle,

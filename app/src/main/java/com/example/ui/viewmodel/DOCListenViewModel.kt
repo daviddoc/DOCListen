@@ -29,6 +29,7 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.data.remote.OpmlFeedEntry
 import com.example.data.repository.BackgroundSyncScheduler
+import com.example.data.repository.StudyExportSelection
 import com.example.designsystem.InkShapeStyle
 import com.example.player.PlaybackUiState
 import com.example.player.SleepTimerState
@@ -51,6 +52,7 @@ sealed interface AsyncLoadState<out T> {
 data class UnifiedSearchState(
     val query: String = "",
     val isLoading: Boolean = false,
+    val localNotes: List<BookmarkEntity> = emptyList(),
     val localRadios: List<RadioStationEntity> = emptyList(),
     val localEpisodes: List<EpisodeEntity> = emptyList(),
     val localBooks: List<AudiobookEntity> = emptyList(),
@@ -106,6 +108,12 @@ class DOCListenViewModel(
 
     val allBookmarks: StateFlow<List<BookmarkEntity>> = repo.allBookmarks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val noteCountsByMedia: StateFlow<Map<String, Int>> = repo.noteCountsByMedia
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val noteCountsByAudiobook: StateFlow<Map<String, Int>> = repo.noteCountsByAudiobook
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val listeningSummary: StateFlow<ListeningSummary> = repo.listeningSummary
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningSummary())
@@ -598,8 +606,52 @@ class DOCListenViewModel(
         }
     }
 
+    fun updateStudyNote(bookmark: BookmarkEntity) {
+        viewModelScope.launch {
+            repo.updateBookmark(bookmark)
+            showStatus("Nota actualizada (${com.example.ui.components.formatDurationMs(bookmark.positionMs)})")
+        }
+    }
+
     fun deleteBookmark(id: Long) {
         viewModelScope.launch { repo.deleteBookmark(id) }
+    }
+
+    fun playBookmark(bookmark: BookmarkEntity, onLaunched: () -> Unit = {}) {
+        viewModelScope.launch {
+            when (bookmark.format) {
+                MediaFormat.PODCAST.name -> {
+                    val ep = repo.getEpisodeByGuid(bookmark.mediaId)
+                    if (ep != null) {
+                        engine.playEpisode(ep, overridePositionMs = bookmark.positionMs)
+                        onLaunched()
+                    } else {
+                        showStatus("El episodio de esta nota ya no está en tu biblioteca")
+                    }
+                }
+                MediaFormat.AUDIOBOOK.name -> {
+                    val chapter = repo.getAudiobookChapterById(bookmark.mediaId)
+                    if (chapter != null) {
+                        val book = repo.getAudiobookById(chapter.audiobookId)
+                        val chapters = repo.getAudiobookChaptersOnce(chapter.audiobookId)
+                        if (book != null && chapters.isNotEmpty()) {
+                            engine.playAudiobook(
+                                book = book,
+                                chapters = chapters,
+                                startChapterIndex = chapter.chapterIndex,
+                                overridePositionMs = bookmark.positionMs
+                            )
+                            onLaunched()
+                        } else {
+                            showStatus("El audiolibro de esta nota ya no está disponible")
+                        }
+                    } else {
+                        showStatus("El capítulo de esta nota ya no está disponible")
+                    }
+                }
+                else -> showStatus("No se puede abrir esta nota")
+            }
+        }
     }
 
     // --- Unified Search ---
@@ -611,6 +663,7 @@ class DOCListenViewModel(
         }
         viewModelScope.launch {
             _searchState.update { it.copy(isLoading = true) }
+            val localNotes = repo.searchBookmarks(query)
             val (localR, localE, localB) = repo.searchLocalLibrary(query)
             val remoteR = runCatching { repo.searchRadios(query = query) }.getOrDefault(emptyList())
             val remoteP = runCatching { repo.searchPodcastsRemote(query) }.getOrDefault(emptyList())
@@ -618,6 +671,7 @@ class DOCListenViewModel(
             _searchState.value = UnifiedSearchState(
                 query = query,
                 isLoading = false,
+                localNotes = localNotes,
                 localRadios = localR,
                 localEpisodes = localE,
                 localBooks = localB,
@@ -793,33 +847,97 @@ class DOCListenViewModel(
         }
     }
 
-    fun exportCurrentStudyBundleAuto() {
+    fun exportCurrentStudyTranscriptVtt(uri: Uri) {
         val state = playbackState.value
         val item = state.currentItem ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            showStatus("Exportando audio y notas Markdown...")
             val notes = repo.getBookmarksOnceForMedia(item.mediaId)
-            repo.exportStudyBundleAutomatic(item, notes, state.transcriptCues)
+            repo.exportStudyTranscriptVttToUri(uri, item, notes, state.transcriptCues)
                 .onSuccess { showStatus(it) }
-                .onFailure { e -> showStatus("Error al exportar paquete: ${e.message}") }
+                .onFailure { e -> showStatus("Error exportando transcript: ${e.message}") }
             _isBusy.value = false
         }
     }
 
-    fun exportCurrentStudyBundleToFolder(treeUri: Uri) {
+    fun exportCurrentStudyZipToUri(uri: Uri, selection: StudyExportSelection) {
         val state = playbackState.value
         val item = state.currentItem ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            showStatus("Exportando audio y notas Markdown...")
+            showStatus("Empaquetando archivo ZIP...")
             val notes = repo.getBookmarksOnceForMedia(item.mediaId)
-            repo.exportStudyBundleToCustomFolder(item, notes, state.transcriptCues, treeUri)
+            repo.exportStudyZipToUri(uri, item, notes, state.transcriptCues, selection)
                 .onSuccess { showStatus(it) }
-                .onFailure { e -> showStatus("Error al exportar paquete: ${e.message}") }
+                .onFailure { e -> showStatus("Error creando ZIP: ${e.message}") }
             _isBusy.value = false
         }
     }
+
+    fun exportCurrentStudyZipAuto(selection: StudyExportSelection) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Creando ZIP en Descargas/DOCListen...")
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyZipAutomatic(item, notes, state.transcriptCues, selection)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error creando ZIP: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportCurrentStudyZipToFolder(treeUri: Uri, selection: StudyExportSelection) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Creando ZIP en carpeta elegida...")
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyZipToFolder(item, notes, state.transcriptCues, selection, treeUri)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error creando ZIP: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportCurrentStudyFilesAuto(selection: StudyExportSelection) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Exportando archivos de estudio...")
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyFilesAutomatic(item, notes, state.transcriptCues, selection)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error al exportar: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportCurrentStudyFilesToFolder(treeUri: Uri, selection: StudyExportSelection) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Exportando archivos de estudio...")
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyFilesToFolder(item, notes, state.transcriptCues, selection, treeUri)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error al exportar: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportCurrentStudyBundleAuto() = exportCurrentStudyFilesAuto(
+        StudyExportSelection(includeAudio = true, includeMarkdown = true, includeTranscriptVtt = false)
+    )
+
+    fun exportCurrentStudyBundleToFolder(treeUri: Uri) = exportCurrentStudyFilesToFolder(
+        treeUri,
+        StudyExportSelection(includeAudio = true, includeMarkdown = true, includeTranscriptVtt = false)
+    )
 
     companion object {
         fun factory(container: DOCListenContainer): ViewModelProvider.Factory =

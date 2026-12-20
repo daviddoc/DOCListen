@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -49,9 +50,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -85,9 +88,11 @@ import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.EpisodeEntity
 import com.example.data.model.InkFontChoice
 import com.example.data.model.ThemeMode
+import com.example.data.repository.StudyExportSelection
 import com.example.designsystem.InkBadge
 import com.example.designsystem.InkDesignTheme
 import com.example.designsystem.InkDialog
+import com.example.designsystem.InkFilterChip
 import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkOutlinedButton
@@ -214,6 +219,8 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     val audiobooks by vm.audiobooks.collectAsStateWithLifecycle()
     val queueItems by vm.queueItems.collectAsStateWithLifecycle()
     val allBookmarks by vm.allBookmarks.collectAsStateWithLifecycle()
+    val noteCountsByMedia by vm.noteCountsByMedia.collectAsStateWithLifecycle()
+    val noteCountsByAudiobook by vm.noteCountsByAudiobook.collectAsStateWithLifecycle()
     val summary by vm.listeningSummary.collectAsStateWithLifecycle()
     val spainRadios by vm.spainRadios.collectAsStateWithLifecycle()
     val radioDiscovery by vm.radioDiscovery.collectAsStateWithLifecycle()
@@ -232,6 +239,16 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     var pendingExportAfterFolderPick by remember { mutableStateOf<EpisodeEntity?>(null) }
     var showStudyBundleExportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingStudyBundleFolderPick by remember { mutableStateOf(false) }
+    var pendingStudyFolderIsZip by remember { mutableStateOf(false) }
+    var pendingStudyExportSelection by remember {
+        mutableStateOf(
+            StudyExportSelection(
+                includeAudio = true,
+                includeMarkdown = true,
+                includeTranscriptVtt = true
+            )
+        )
+    }
 
     // Auto-dismiss editorial status banner (longer window when Undo is available)
     LaunchedEffect(statusBanner) {
@@ -301,6 +318,18 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
         if (uri != null) vm.exportCurrentStudyNotesMarkdown(uri)
     }
 
+    val studyVttExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/vtt")
+    ) { uri ->
+        if (uri != null) vm.exportCurrentStudyTranscriptVtt(uri)
+    }
+
+    val studyZipExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) vm.exportCurrentStudyZipToUri(uri, pendingStudyExportSelection)
+    }
+
     val exportFolderPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -321,7 +350,11 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 vm.exportEpisodeToCustomFolder(queuedEpisode, uri)
             } else if (pendingStudyBundleFolderPick) {
                 pendingStudyBundleFolderPick = false
-                vm.exportCurrentStudyBundleToFolder(uri)
+                if (pendingStudyFolderIsZip) {
+                    vm.exportCurrentStudyZipToFolder(uri, pendingStudyExportSelection)
+                } else {
+                    vm.exportCurrentStudyFilesToFolder(uri, pendingStudyExportSelection)
+                }
             }
         } else {
             pendingExportAfterFolderPick = null
@@ -513,6 +546,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     downloadedEpisodes = downloadedEpisodes,
                                     discoveryState = podcastDiscovery,
                                     activeMediaId = playbackState.currentItem?.mediaId,
+                                    noteCounts = noteCountsByMedia,
                                     isBusy = isBusy,
                                     onSearchPodcasts = { query, dir -> vm.searchPodcasts(query, dir) },
                                     onSubscribeRss = { vm.subscribePodcast(it) },
@@ -539,6 +573,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             composable(RootTab.AUDIOBOOKS.route) {
                                 AudiobooksScreen(
                                     shelfBooks = audiobooks,
+                                    audiobookNoteCounts = noteCountsByAudiobook,
                                     selectedCatalog = selectedAudiobookCatalog,
                                     libriVoxState = libriVoxDiscovery,
                                     onOpenBookDetail = openAudiobookDetail,
@@ -565,6 +600,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     podcast = podcast,
                                     episodes = episodes,
                                     activeMediaId = playbackState.currentItem?.mediaId,
+                                    noteCounts = noteCountsByMedia,
                                     fullEpisodeTitles = prefs.fullEpisodeTitles,
                                     onBack = { navController.popBackStack() },
                                     onPlayEpisode = { vm.playEpisode(it) },
@@ -598,6 +634,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     book = book,
                                     chapters = chapters,
                                     activeMediaId = playbackState.currentItem?.mediaId,
+                                    noteCounts = noteCountsByMedia,
                                     onBack = { navController.popBackStack() },
                                     onPlayBook = { b, chs, idx ->
                                         vm.playAudiobook(b, chs, idx)
@@ -636,6 +673,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onOpenLocalBook = openAudiobookDetail,
                                     onImportLibriVox = { preview ->
                                         vm.importLibriVoxBook(preview) { bookId -> openAudiobookDetail(bookId) }
+                                    },
+                                    onOpenNote = { bm ->
+                                        vm.playBookmark(bm) {
+                                            navController.popBackStack()
+                                            showNowPlaying = true
+                                        }
                                     }
                                 )
                             }
@@ -679,6 +722,13 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onExportOpml = { opmlExportLauncher.launch("doclisten_podcasts.opml") },
                                     onExportJsonBackup = { jsonBackupExportLauncher.launch("doclisten_backup.json") },
                                     onImportJsonBackup = { jsonBackupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                                    onOpenBookmark = { bm ->
+                                        vm.playBookmark(bm) {
+                                            navController.popBackStack()
+                                            showNowPlaying = true
+                                        }
+                                    },
+                                    onUpdateBookmark = { vm.updateStudyNote(it) },
                                     onDeleteBookmark = { vm.deleteBookmark(it) }
                                 )
                             }
@@ -747,6 +797,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 onSelectChapter = { vm.engine.selectChapter(it) },
                 onAddBookmark = { label, note -> vm.addCurrentBookmark(label, note) },
                 onAddStudyNote = { posMs, label, note -> vm.addStudyNoteAt(posMs, label, note) },
+                onUpdateStudyNote = { vm.updateStudyNote(it) },
                 onDeleteBookmark = { vm.deleteBookmark(it) },
                 onExportStudyNotesMd = {
                     val safeTitle = (playbackState.currentItem?.title ?: "notas")
@@ -966,97 +1017,299 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
             }
         }
 
-        // Study Bundle Export Dialog (Audio + Timestamped Markdown .md side-by-side for Podcasts & Audiobooks)
+        // Customizable Study Export Dialog: Separate files (.md / .vtt / audio) OR All-in-one ZIP
         val currentStudyItem = playbackState.currentItem
         if (showStudyBundleExportDialog && currentStudyItem != null) {
             val savedFolderUri = prefs.podcastExportFolderUri
             val savedFolderName = prefs.podcastExportFolderName.ifBlank { "Carpeta elegida" }
+            val safeTitle = remember(currentStudyItem.title) {
+                currentStudyItem.title
+                    .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"), "_")
+                    .trim()
+                    .take(48)
+                    .ifBlank { "estudio" }
+            }
+            var asZip by remember { mutableStateOf(true) }
+            var includeAudio by remember { mutableStateOf(true) }
+            var includeMarkdown by remember { mutableStateOf(true) }
+            var includeVtt by remember { mutableStateOf(true) }
+
+            val selection = StudyExportSelection(
+                includeAudio = includeAudio,
+                includeMarkdown = includeMarkdown,
+                includeTranscriptVtt = includeVtt
+            )
+            val anySelected = includeAudio || includeMarkdown || includeVtt
+            val onlyMarkdown = !includeAudio && includeMarkdown && !includeVtt
+            val onlyVtt = !includeAudio && !includeMarkdown && includeVtt
+
+            val selectedSummary = buildList {
+                if (includeAudio) add("Audio")
+                if (includeMarkdown) add("Notas (.md)")
+                if (includeVtt) add("Transcript (.vtt)")
+            }.joinToString(" + ").ifBlank { "Selecciona al menos un archivo" }
+
             InkDialog(
-                title = "Exportar audio y notas (.md)",
+                title = "Exportar estudio",
                 onDismissRequest = { showStudyBundleExportDialog = false },
                 dismissText = "Cerrar"
             ) {
                 Text(
                     text = currentStudyItem.title,
-                    style = InkTheme.typography.body,
+                    style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
                     maxLines = 2
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
                 Text(
-                    text = "Exporta el archivo de audio junto con un archivo Markdown (.md) que incluye cada nota con su minuto y segundo [MM:SS] y la transcripción si existe.",
+                    text = "FORMATO DE EXPORTACIÓN",
+                    style = InkTheme.typography.badge,
+                    color = InkTheme.colors.inkSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    InkFilterChip(
+                        label = "ZIP todo en uno",
+                        selected = asZip,
+                        onClick = { asZip = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_mode_zip")
+                    )
+                    InkFilterChip(
+                        label = "Archivos sueltos",
+                        selected = !asZip,
+                        onClick = { asZip = false },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_mode_separate")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "QUÉ INCLUIR",
+                    style = InkTheme.typography.badge,
+                    color = InkTheme.colors.inkSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    InkFilterChip(
+                        label = "Audio",
+                        selected = includeAudio,
+                        onClick = { includeAudio = !includeAudio },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_toggle_audio")
+                    )
+                    InkFilterChip(
+                        label = "Notas .md",
+                        selected = includeMarkdown,
+                        onClick = { includeMarkdown = !includeMarkdown },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_toggle_md")
+                    )
+                    InkFilterChip(
+                        label = "VTT",
+                        selected = includeVtt,
+                        onClick = { includeVtt = !includeVtt },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_toggle_vtt")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (asZip) {
+                        "Se empaquetará en un único .zip: $selectedSummary"
+                    } else {
+                        "Se guardarán por separado: $selectedSummary"
+                    },
                     style = InkTheme.typography.caption,
                     color = InkTheme.colors.inkMuted
                 )
+
                 Spacer(modifier = Modifier.height(12.dp))
-                InkPrimaryButton(
-                    text = "Audio + .md (Descargas/DOCListen)",
-                    icon = Icons.Rounded.IosShare,
-                    onClick = {
-                        showStudyBundleExportDialog = false
-                        vm.exportCurrentStudyBundleAuto()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("export_study_bundle_auto_btn")
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                if (savedFolderUri.isNotBlank()) {
-                    InkOutlinedButton(
-                        text = "Audio + .md en $savedFolderName",
-                        icon = Icons.Rounded.FolderOpen,
+
+                if (asZip) {
+                    InkPrimaryButton(
+                        text = "Guardar ZIP (Descargas/DOCListen)",
+                        icon = Icons.Rounded.FolderZip,
+                        enabled = anySelected,
                         onClick = {
                             showStudyBundleExportDialog = false
-                            vm.exportCurrentStudyBundleToFolder(Uri.parse(savedFolderUri))
+                            vm.exportCurrentStudyZipAuto(selection)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("export_study_bundle_saved_folder_btn")
+                            .testTag("export_study_zip_auto_btn")
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     InkOutlinedButton(
-                        text = "Elegir otra carpeta (Audio + .md)...",
+                        text = "Elegir ubicación del ZIP...",
+                        icon = Icons.Rounded.IosShare,
+                        enabled = anySelected,
                         onClick = {
-                            pendingExportAfterFolderPick = null
-                            pendingStudyBundleFolderPick = true
+                            pendingStudyExportSelection = selection
                             showStudyBundleExportDialog = false
-                            exportFolderPickerLauncher.launch(null)
+                            studyZipExportLauncher.launch("${safeTitle}_estudio.zip")
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("export_study_bundle_change_folder_btn")
+                            .testTag("export_study_zip_saf_btn")
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (savedFolderUri.isNotBlank()) {
+                        InkOutlinedButton(
+                            text = "ZIP en $savedFolderName",
+                            icon = Icons.Rounded.FolderOpen,
+                            enabled = anySelected,
+                            onClick = {
+                                showStudyBundleExportDialog = false
+                                vm.exportCurrentStudyZipToFolder(Uri.parse(savedFolderUri), selection)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_zip_saved_folder_btn")
+                        )
+                    } else {
+                        InkOutlinedButton(
+                            text = "Elegir carpeta para el ZIP...",
+                            icon = Icons.Rounded.FolderOpen,
+                            enabled = anySelected,
+                            onClick = {
+                                pendingExportAfterFolderPick = null
+                                pendingStudyExportSelection = selection
+                                pendingStudyFolderIsZip = true
+                                pendingStudyBundleFolderPick = true
+                                showStudyBundleExportDialog = false
+                                exportFolderPickerLauncher.launch(null)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_zip_pick_folder_btn")
+                        )
+                    }
                 } else {
-                    InkOutlinedButton(
-                        text = "Elegir carpeta (Audio + .md)...",
-                        icon = Icons.Rounded.FolderOpen,
-                        onClick = {
-                            pendingExportAfterFolderPick = null
-                            pendingStudyBundleFolderPick = true
-                            showStudyBundleExportDialog = false
-                            exportFolderPickerLauncher.launch(null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("export_study_bundle_pick_folder_btn")
-                    )
+                    if (onlyMarkdown) {
+                        InkPrimaryButton(
+                            text = "Elegir dónde guardar .md...",
+                            icon = Icons.Rounded.Description,
+                            onClick = {
+                                showStudyBundleExportDialog = false
+                                studyMarkdownExportLauncher.launch("${safeTitle}_notas.md")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_md_only_btn")
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        InkOutlinedButton(
+                            text = "Guardar .md en Descargas/DOCListen",
+                            icon = Icons.Rounded.IosShare,
+                            onClick = {
+                                showStudyBundleExportDialog = false
+                                vm.exportCurrentStudyFilesAuto(selection)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_md_auto_btn")
+                        )
+                    } else if (onlyVtt) {
+                        InkPrimaryButton(
+                            text = "Elegir dónde guardar transcript .vtt...",
+                            icon = Icons.Rounded.Subtitles,
+                            onClick = {
+                                showStudyBundleExportDialog = false
+                                studyVttExportLauncher.launch("${safeTitle}_transcript.vtt")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_vtt_only_btn")
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        InkOutlinedButton(
+                            text = "Guardar .vtt en Descargas/DOCListen",
+                            icon = Icons.Rounded.IosShare,
+                            onClick = {
+                                showStudyBundleExportDialog = false
+                                vm.exportCurrentStudyFilesAuto(selection)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_vtt_auto_btn")
+                        )
+                    } else {
+                        InkPrimaryButton(
+                            text = "Guardar en Descargas/DOCListen",
+                            icon = Icons.Rounded.IosShare,
+                            enabled = anySelected,
+                            onClick = {
+                                showStudyBundleExportDialog = false
+                                vm.exportCurrentStudyFilesAuto(selection)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("export_study_bundle_auto_btn")
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (savedFolderUri.isNotBlank()) {
+                            InkOutlinedButton(
+                                text = "Guardar en $savedFolderName",
+                                icon = Icons.Rounded.FolderOpen,
+                                enabled = anySelected,
+                                onClick = {
+                                    showStudyBundleExportDialog = false
+                                    vm.exportCurrentStudyFilesToFolder(Uri.parse(savedFolderUri), selection)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_study_bundle_saved_folder_btn")
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            InkOutlinedButton(
+                                text = "Elegir otra carpeta...",
+                                enabled = anySelected,
+                                onClick = {
+                                    pendingExportAfterFolderPick = null
+                                    pendingStudyExportSelection = selection
+                                    pendingStudyFolderIsZip = false
+                                    pendingStudyBundleFolderPick = true
+                                    showStudyBundleExportDialog = false
+                                    exportFolderPickerLauncher.launch(null)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_study_bundle_change_folder_btn")
+                            )
+                        } else {
+                            InkOutlinedButton(
+                                text = "Elegir carpeta en el dispositivo...",
+                                icon = Icons.Rounded.FolderOpen,
+                                enabled = anySelected,
+                                onClick = {
+                                    pendingExportAfterFolderPick = null
+                                    pendingStudyExportSelection = selection
+                                    pendingStudyFolderIsZip = false
+                                    pendingStudyBundleFolderPick = true
+                                    showStudyBundleExportDialog = false
+                                    exportFolderPickerLauncher.launch(null)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_study_bundle_pick_folder_btn")
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                InkOutlinedButton(
-                    text = "Solo notas Markdown (.md)...",
-                    icon = Icons.Rounded.Description,
-                    onClick = {
-                        showStudyBundleExportDialog = false
-                        val safeTitle = currentStudyItem.title
-                            .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"), "_")
-                            .trim()
-                            .take(48)
-                            .ifBlank { "notas" }
-                        studyMarkdownExportLauncher.launch("${safeTitle}_notas.md")
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("export_study_md_only_btn")
-                )
             }
         }
     }

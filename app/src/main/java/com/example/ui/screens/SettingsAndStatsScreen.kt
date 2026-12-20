@@ -1,28 +1,40 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,11 +51,13 @@ import com.example.data.model.UserPreferences
 import com.example.designsystem.InkBadge
 import com.example.designsystem.InkCard
 import com.example.designsystem.InkDashedDivider
+import com.example.designsystem.InkDialog
 import com.example.designsystem.InkFilterChip
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkListRow
 import com.example.designsystem.InkPageHeader
 import com.example.designsystem.InkScreenScaffold
+import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
 import com.example.designsystem.InkShapeStyle
 import com.example.designsystem.InkSwitchRow
@@ -88,11 +102,24 @@ fun SettingsAndStatsScreen(
     onExportOpml: () -> Unit,
     onExportJsonBackup: () -> Unit,
     onImportJsonBackup: () -> Unit,
+    onOpenBookmark: (BookmarkEntity) -> Unit = {},
+    onUpdateBookmark: (BookmarkEntity) -> Unit = {},
     onDeleteBookmark: (Long) -> Unit
 ) {
     val spacing = InkTheme.spacing
     val colors = InkTheme.colors
     val totalSafe = summary.totalSeconds.coerceAtLeast(1L).toFloat()
+    var notesQuery by remember { mutableStateOf("") }
+    var editingNotebookBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
+    val filteredBookmarks = remember(bookmarks, notesQuery) {
+        val q = notesQuery.trim()
+        if (q.isBlank()) bookmarks
+        else bookmarks.filter {
+            it.label.contains(q, ignoreCase = true) ||
+                it.note.contains(q, ignoreCase = true) ||
+                it.itemTitle.contains(q, ignoreCase = true)
+        }
+    }
 
     InkScreenScaffold(
         topBar = {
@@ -622,24 +649,134 @@ fun SettingsAndStatsScreen(
                 )
             }
 
-            // Recent Bookmarks Vault
+            // Searchable Study Notebook Vault (Tap any note to jump straight to that audio & MM:SS)
             if (bookmarks.isNotEmpty()) {
-                item { InkSectionHeader(title = "Todos tus marcadores (${bookmarks.size})") }
-                items(bookmarks.take(15), key = { "all_bm_${it.id}" }) { bm ->
-                    InkListRow(
-                        title = "${bm.label} (${formatDurationMs(bm.positionMs)})",
-                        subtitle = "${bm.itemTitle}${if (bm.note.isNotBlank()) " — ${bm.note}" else ""}",
-                        leadingIcon = Icons.Rounded.BookmarkBorder,
-                        trailing = {
-                            InkIconButton(
-                                icon = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Borrar marcador",
-                                bordered = false,
-                                onClick = { onDeleteBookmark(bm.id) }
-                            )
-                        }
+                item { InkSectionHeader(title = "Cuaderno de estudio (${bookmarks.size})") }
+                item {
+                    Column(
+                        modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Toca cualquier nota para abrir el audio directamente en su minuto y segundo exacto.",
+                            style = InkTheme.typography.caption,
+                            color = colors.inkMuted
+                        )
+                        InkSearchBar(
+                            query = notesQuery,
+                            onQueryChange = { notesQuery = it },
+                            placeholder = "Buscar en tus notas de estudio...",
+                            modifier = Modifier.testTag("settings_notes_search_bar")
+                        )
+                    }
+                }
+                if (filteredBookmarks.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Ninguna nota coincide con \"$notesQuery\".",
+                            style = InkTheme.typography.subtitle,
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(horizontal = spacing.screenHorizontal, vertical = 10.dp)
+                        )
+                    }
+                } else {
+                    items(filteredBookmarks, key = { "all_bm_${it.id}" }) { bm ->
+                        InkListRow(
+                            title = "${formatDurationMs(bm.positionMs)} — ${bm.label}",
+                            subtitle = "${bm.itemTitle}${if (bm.note.isNotBlank()) "\n${bm.note}" else ""}",
+                            leadingIcon = Icons.Rounded.EditNote,
+                            onClick = { onOpenBookmark(bm) },
+                            modifier = Modifier.testTag("notebook_bm_row_${bm.id}"),
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    InkIconButton(
+                                        icon = Icons.Rounded.Edit,
+                                        contentDescription = "Editar nota de estudio",
+                                        bordered = false,
+                                        onClick = { editingNotebookBookmark = bm }
+                                    )
+                                    InkIconButton(
+                                        icon = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Borrar nota de estudio",
+                                        bordered = false,
+                                        onClick = { onDeleteBookmark(bm.id) }
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val editBm = editingNotebookBookmark
+    if (editBm != null) {
+        var timestampText by remember(editBm.id) { mutableStateOf(formatDurationMs(editBm.positionMs)) }
+        var titleText by remember(editBm.id) { mutableStateOf(editBm.label) }
+        var noteText by remember(editBm.id) { mutableStateOf(editBm.note) }
+        val noteBoxShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
+        InkDialog(
+            title = "Editar nota de estudio",
+            onDismissRequest = { editingNotebookBookmark = null },
+            dismissText = "Cancelar",
+            confirmText = "Actualizar",
+            onConfirm = {
+                val targetMs = parseTimestampToMs(timestampText) ?: editBm.positionMs
+                val finalTitle = titleText.trim().ifBlank { "Apunte ${formatDurationMs(targetMs)}" }
+                onUpdateBookmark(
+                    editBm.copy(
+                        positionMs = targetMs,
+                        label = finalTitle,
+                        note = noteText.trim()
+                    )
+                )
+                editingNotebookBookmark = null
+            }
+        ) {
+            Text(
+                text = editBm.itemTitle,
+                style = InkTheme.typography.caption,
+                color = colors.inkMuted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            InkSearchBar(
+                query = timestampText,
+                onQueryChange = { timestampText = it },
+                placeholder = "MM:SS o HH:MM:SS"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            InkSearchBar(
+                query = titleText,
+                onQueryChange = { titleText = it },
+                placeholder = "Título o concepto clave"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 96.dp)
+                    .clip(noteBoxShape)
+                    .background(colors.ink.copy(alpha = 0.05f), noteBoxShape)
+                    .border(InkTheme.spacing.strokeDefault, colors.hairline, noteBoxShape)
+                    .padding(12.dp)
+            ) {
+                if (noteText.isEmpty()) {
+                    Text(
+                        text = "Escribe tu nota de estudio...",
+                        style = InkTheme.typography.body,
+                        color = colors.inkMuted
                     )
                 }
+                BasicTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    textStyle = InkTheme.typography.body.copy(color = colors.ink),
+                    cursorBrush = SolidColor(colors.ink),
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

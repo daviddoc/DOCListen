@@ -24,8 +24,15 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -164,11 +171,15 @@ internal fun PlayerNotesSheetContent(
     isRadio: Boolean,
     showNotesHtml: String,
     bookmarks: List<BookmarkEntity>,
+    onTogglePlayPause: () -> Unit,
+    onRewind: () -> Unit,
+    onForward: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onPreviousTrack: () -> Unit,
     onNextTrack: () -> Unit,
     onSelectChapter: (ChapterItem) -> Unit,
     onOpenAddStudyNote: () -> Unit,
+    onEditBookmark: (BookmarkEntity) -> Unit,
     onDeleteBookmark: (Long) -> Unit,
     onExportStudyNotesMd: () -> Unit,
     onExportStudyBundle: () -> Unit
@@ -188,14 +199,21 @@ internal fun PlayerNotesSheetContent(
 
     val cleanNotes = remember(showNotesHtml) { RssAndOpmlParser.stripHtml(showNotesHtml) }
     val timestamps = remember(cleanNotes) { RssAndOpmlParser.extractTimestampsFromNotes(cleanNotes) }
+    val sortedBookmarks = remember(bookmarks) { bookmarks.sortedBy { it.positionMs } }
     val hasTimedCues = remember(playbackState.transcriptCues) {
         playbackState.transcriptCues.any { it.startMs > 0L || it.endMs > 0L }
     }
+    val canAutoFollow = hasTimedCues || sortedBookmarks.isNotEmpty()
 
-    val timelineEntries = remember(playbackState.transcriptCues, bookmarks, transcriptFilter, viewFilter) {
+    // Active study note: latest note whose positionMs <= current playback position (+0.5s tolerance)
+    val activeNoteId = remember(sortedBookmarks, playbackState.positionMs) {
+        sortedBookmarks.lastOrNull { it.positionMs <= playbackState.positionMs + 500L }?.id
+    }
+
+    val timelineEntries = remember(playbackState.transcriptCues, sortedBookmarks, transcriptFilter, viewFilter, hasTimedCues) {
         val query = transcriptFilter.trim()
         val noteItems = if (viewFilter == 0 || viewFilter == 1) {
-            bookmarks
+            sortedBookmarks
                 .filter { bm ->
                     query.isBlank() ||
                         bm.label.contains(query, ignoreCase = true) ||
@@ -227,28 +245,40 @@ internal fun PlayerNotesSheetContent(
                 if (hasTimedCues || cueItems.isEmpty()) {
                     (noteItems + cueItems).sortedBy { it.sortMs }
                 } else {
-                    // Untimed plain transcript: show timestamped study notes first, then transcript paragraphs
                     noteItems.sortedBy { it.sortMs } + cueItems
                 }
             }
         }
     }
 
-    val activeTimelineIndex = remember(timelineEntries, playbackState.positionMs, hasTimedCues) {
-        if (!hasTimedCues) -1
-        else timelineEntries.indexOfFirst { entry ->
-            entry is StudyTimelineEntry.Cue &&
-                entry.cue.endMs > entry.cue.startMs &&
-                playbackState.positionMs in entry.cue.startMs..entry.cue.endMs
+    val activeTimelineIndex = remember(timelineEntries, playbackState.positionMs, hasTimedCues, activeNoteId, viewFilter) {
+        // 1. If viewing only Notes or audio has no timed RSS transcript, follow the active study note!
+        if (viewFilter == 1 || !hasTimedCues) {
+            if (activeNoteId == null) -1
+            else timelineEntries.indexOfFirst { it is StudyTimelineEntry.Note && it.bookmark.id == activeNoteId }
+        } else {
+            // 2. When merged with timed transcript, highlight note briefly around its timestamp, else active cue
+            val nearNoteIdx = timelineEntries.indexOfFirst { entry ->
+                entry is StudyTimelineEntry.Note &&
+                    playbackState.positionMs in entry.bookmark.positionMs..(entry.bookmark.positionMs + 4000L)
+            }
+            if (nearNoteIdx >= 0) {
+                nearNoteIdx
+            } else {
+                timelineEntries.indexOfFirst { entry ->
+                    entry is StudyTimelineEntry.Cue &&
+                        entry.cue.endMs > entry.cue.startMs &&
+                        playbackState.positionMs in entry.cue.startMs..entry.cue.endMs
+                }
+            }
         }
     }
 
-    // Compute how many header items precede the timeline inside LazyColumn
-    val timelineHeaderOffset = remember(cleanNotes, showDescription, timestamps, isRadio, playbackState.transcriptCues.size, bookmarks.size) {
+    val timelineHeaderOffset = remember(cleanNotes, showDescription, timestamps, isRadio, playbackState.transcriptCues.size, sortedBookmarks.size) {
         var count = 0
         if (cleanNotes.isNotBlank() && showDescription) count++
         if (timestamps.isNotEmpty() && !isRadio) count++
-        if (playbackState.transcriptCues.isNotEmpty() || bookmarks.isNotEmpty()) count++ // search bar
+        if (playbackState.transcriptCues.isNotEmpty() || sortedBookmarks.isNotEmpty()) count++
         count
     }
 
@@ -256,6 +286,23 @@ internal fun PlayerNotesSheetContent(
         if (autoFollow && transcriptFilter.isBlank() && activeTimelineIndex >= 0) {
             runCatching {
                 listState.animateScrollToItem((timelineHeaderOffset + activeTimelineIndex).coerceAtLeast(0))
+            }
+        }
+    }
+
+    fun jumpToAdjacentNote(forward: Boolean) {
+        if (sortedBookmarks.isEmpty()) return
+        val pos = playbackState.positionMs
+        val target = if (forward) {
+            sortedBookmarks.firstOrNull { it.positionMs > pos + 1000L } ?: sortedBookmarks.first()
+        } else {
+            sortedBookmarks.lastOrNull { it.positionMs < pos - 2000L } ?: sortedBookmarks.last()
+        }
+        onSeekTo(target.positionMs)
+        val entryIdx = timelineEntries.indexOfFirst { it is StudyTimelineEntry.Note && it.bookmark.id == target.id }
+        if (entryIdx >= 0) {
+            scope.launch {
+                runCatching { listState.animateScrollToItem(timelineHeaderOffset + entryIdx) }
             }
         }
     }
@@ -283,7 +330,63 @@ internal fun PlayerNotesSheetContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Sticky Navigation & Study Control Bar (always visible while reading long transcripts)
+        // 1. Compact Built-In Study Playback Strip (control audio + create note with ZERO friction)
+        if (!isRadio) {
+            val barShape = InkTheme.shapes.control(roundedRadius = 12.dp, pillRadius = 24.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(barShape)
+                    .background(colors.ink.copy(alpha = 0.06f), barShape)
+                    .border(InkTheme.spacing.strokeDefault, colors.hairline, barShape)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InkIconButton(
+                        icon = Icons.Rounded.Replay10,
+                        contentDescription = "Retroceder",
+                        bordered = false,
+                        onClick = onRewind,
+                        modifier = Modifier.testTag("study_rewind_btn")
+                    )
+                    InkIconButton(
+                        icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "Pausar audio" else "Reanudar audio",
+                        inverted = true,
+                        bordered = true,
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.testTag("study_play_pause_btn")
+                    )
+                    InkIconButton(
+                        icon = Icons.Rounded.Forward10,
+                        contentDescription = "Avanzar",
+                        bordered = false,
+                        onClick = onForward,
+                        modifier = Modifier.testTag("study_forward_btn")
+                    )
+                    Text(
+                        text = formatDurationMs(playbackState.positionMs),
+                        style = InkTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
+                        color = colors.ink,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 2.dp)
+                    )
+                }
+
+                InkPrimaryButton(
+                    text = "+ Nota",
+                    icon = Icons.Rounded.EditNote,
+                    onClick = onOpenAddStudyNote,
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .testTag("transcript_add_study_note_btn")
+                )
+            }
+        }
+
+        // 2. Sticky Navigation Bar: Top, Prev/Next Note, MM:SS Jump, Prev/Next Episode-Chapter
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -305,6 +408,17 @@ internal fun PlayerNotesSheetContent(
                 )
                 if (!isRadio) {
                     InkIconButton(
+                        icon = Icons.Rounded.Schedule,
+                        contentDescription = "Ir a minuto y segundo concreto",
+                        bordered = showTimeJump,
+                        inverted = showTimeJump,
+                        onClick = {
+                            showTimeJump = !showTimeJump
+                            timeJumpError = null
+                        },
+                        modifier = Modifier.testTag("transcript_time_jump_toggle")
+                    )
+                    InkIconButton(
                         icon = Icons.Rounded.SkipPrevious,
                         contentDescription = "Episodio o capítulo anterior",
                         bordered = false,
@@ -318,27 +432,31 @@ internal fun PlayerNotesSheetContent(
                         onClick = onNextTrack,
                         modifier = Modifier.testTag("transcript_next_btn")
                     )
-                    InkIconButton(
-                        icon = Icons.Rounded.Schedule,
-                        contentDescription = "Ir a minuto y segundo concreto",
-                        bordered = showTimeJump,
-                        inverted = showTimeJump,
-                        onClick = {
-                            showTimeJump = !showTimeJump
-                            timeJumpError = null
-                        },
-                        modifier = Modifier.testTag("transcript_time_jump_toggle")
-                    )
                 }
             }
 
-            if (!isRadio) {
-                InkPrimaryButton(
-                    text = "+ Nota ${formatDurationMs(playbackState.positionMs)}",
-                    icon = Icons.Rounded.EditNote,
-                    onClick = onOpenAddStudyNote,
-                    modifier = Modifier.testTag("transcript_add_study_note_btn")
-                )
+            if (!isRadio && sortedBookmarks.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InkIconButton(
+                        icon = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "Nota anterior",
+                        bordered = false,
+                        onClick = { jumpToAdjacentNote(forward = false) },
+                        modifier = Modifier.testTag("study_prev_note_btn")
+                    )
+                    Text(
+                        text = "Notas",
+                        style = InkTheme.typography.badge.copy(fontWeight = FontWeight.Bold),
+                        color = colors.inkSecondary
+                    )
+                    InkIconButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Nota siguiente",
+                        bordered = false,
+                        onClick = { jumpToAdjacentNote(forward = true) },
+                        modifier = Modifier.testTag("study_next_note_btn")
+                    )
+                }
             }
         }
 
@@ -378,7 +496,7 @@ internal fun PlayerNotesSheetContent(
             }
         }
 
-        // Quick chapter navigation pills right inside the transcript sheet
+        // Quick chapter navigation pills right inside the study sheet
         if (!isRadio && playbackState.chapters.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -411,7 +529,7 @@ internal fun PlayerNotesSheetContent(
             }
             item {
                 InkCompactTag(
-                    label = "Mis notas (${bookmarks.size})",
+                    label = "Mis notas (${sortedBookmarks.size})",
                     selected = viewFilter == 1,
                     onClick = { viewFilter = 1 },
                     modifier = Modifier.testTag("study_filter_notes")
@@ -434,7 +552,7 @@ internal fun PlayerNotesSheetContent(
                     )
                 }
             }
-            if (hasTimedCues && playbackState.transcriptCues.isNotEmpty()) {
+            if (canAutoFollow) {
                 item {
                     InkCompactTag(
                         label = "Auto-seguir",
@@ -448,12 +566,12 @@ internal fun PlayerNotesSheetContent(
 
         InkHairlineDivider()
 
-        // Scrollable Timeline (Show notes + Timestamped Study Notes + Synchronized Transcript)
+        // Scrollable Synchronized Study Timeline
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 330.dp),
+                .heightIn(max = 310.dp),
             contentPadding = PaddingValues(bottom = 12.dp)
         ) {
             if (cleanNotes.isNotBlank() && showDescription) {
@@ -487,7 +605,7 @@ internal fun PlayerNotesSheetContent(
                 }
             }
 
-            if (playbackState.transcriptCues.isNotEmpty() || bookmarks.isNotEmpty()) {
+            if (playbackState.transcriptCues.isNotEmpty() || sortedBookmarks.isNotEmpty()) {
                 item(key = "timeline_search") {
                     InkSearchBar(
                         query = transcriptFilter,
@@ -520,7 +638,7 @@ internal fun PlayerNotesSheetContent(
                         subtitle = if (isRadio) {
                             "La radio en directo no incluye transcripción sincronizada."
                         } else {
-                            "Pulsa «+ Nota» en cualquier instante para anotar ideas con minuto y segundo, y expórtalas luego junto al audio en Markdown (.md)."
+                            "Pulsa «+ Nota» para crear tu primera nota sincronizada: se genera automáticamente su transcript .vtt y podrás editarla o exportarla en .md, .vtt o ZIP."
                         },
                         icon = Icons.Rounded.EditNote
                     )
@@ -530,16 +648,24 @@ internal fun PlayerNotesSheetContent(
                     when (entry) {
                         is StudyTimelineEntry.Note -> {
                             val bm = entry.bookmark
+                            val isActiveNote = bm.id == activeNoteId
                             val noteShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp)
                                     .clip(noteShape)
-                                    .background(colors.ink.copy(alpha = 0.06f), noteShape)
-                                    .border(InkTheme.spacing.strokeStrong, colors.ink, noteShape)
+                                    .background(
+                                        if (isActiveNote) colors.ink.copy(alpha = 0.13f) else colors.ink.copy(alpha = 0.05f),
+                                        noteShape
+                                    )
+                                    .border(
+                                        width = if (isActiveNote) 2.dp else InkTheme.spacing.strokeDefault,
+                                        color = if (isActiveNote) colors.ink else colors.border,
+                                        shape = noteShape
+                                    )
                                     .clickable { onSeekTo(bm.positionMs) }
-                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                    .padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 8.dp)
                                     .testTag("study_note_item_${bm.id}")
                             ) {
                                 Row(
@@ -547,17 +673,26 @@ internal fun PlayerNotesSheetContent(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     InkBadge(
-                                        text = "NOTA • ${formatDurationMs(bm.positionMs)}",
-                                        inverted = true
+                                        text = if (isActiveNote) "● ${formatDurationMs(bm.positionMs)}" else formatDurationMs(bm.positionMs),
+                                        inverted = isActiveNote
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = bm.label,
-                                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                                        style = InkTheme.typography.body.copy(
+                                            fontWeight = if (isActiveNote) FontWeight.ExtraBold else FontWeight.Bold
+                                        ),
                                         color = colors.ink,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
+                                    )
+                                    InkIconButton(
+                                        icon = Icons.Rounded.Edit,
+                                        contentDescription = "Editar nota",
+                                        bordered = false,
+                                        onClick = { onEditBookmark(bm) },
+                                        modifier = Modifier.testTag("study_note_edit_${bm.id}")
                                     )
                                     InkIconButton(
                                         icon = Icons.Rounded.DeleteOutline,
@@ -571,7 +706,7 @@ internal fun PlayerNotesSheetContent(
                                         text = bm.note,
                                         style = InkTheme.typography.body,
                                         color = colors.inkSecondary,
-                                        modifier = Modifier.padding(top = 4.dp, end = 8.dp)
+                                        modifier = Modifier.padding(top = 4.dp, end = 10.dp)
                                     )
                                 }
                             }
@@ -601,7 +736,7 @@ internal fun PlayerNotesSheetContent(
             }
         }
 
-        // Sticky Export Study Bundle Bar (Markdown + Audio side-by-side)
+        // Sticky Unified Export Bar (.md, .vtt, audio separado o ZIP)
         if (!isRadio) {
             InkHairlineDivider()
             Row(
@@ -609,19 +744,19 @@ internal fun PlayerNotesSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 InkOutlinedButton(
-                    text = "Notas .md",
+                    text = "Solo .md",
                     icon = Icons.Rounded.Description,
                     onClick = onExportStudyNotesMd,
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.9f)
                         .testTag("export_study_md_btn")
                 )
                 InkPrimaryButton(
-                    text = "Audio + .md",
+                    text = "Exportar / ZIP",
                     icon = Icons.Rounded.IosShare,
                     onClick = onExportStudyBundle,
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.1f)
                         .testTag("export_study_bundle_btn")
                 )
             }
@@ -637,6 +772,7 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
     onSelectChapter: (ChapterItem) -> Unit,
     onSeekTo: (Long) -> Unit,
     onOpenAddBookmark: () -> Unit,
+    onEditBookmark: (BookmarkEntity) -> Unit = {},
     onDeleteBookmark: (Long) -> Unit,
     onExportStudyNotesMd: () -> Unit = {},
     onExportStudyBundle: () -> Unit = {}
@@ -698,12 +834,20 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
                     horizontalPadding = 4.dp,
                     onClick = { onSeekTo(bm.positionMs) },
                     trailing = {
-                        InkIconButton(
-                            icon = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Borrar marcador",
-                            bordered = false,
-                            onClick = { onDeleteBookmark(bm.id) }
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            InkIconButton(
+                                icon = Icons.Rounded.Edit,
+                                contentDescription = "Editar nota",
+                                bordered = false,
+                                onClick = { onEditBookmark(bm) }
+                            )
+                            InkIconButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Borrar marcador",
+                                bordered = false,
+                                onClick = { onDeleteBookmark(bm.id) }
+                            )
+                        }
                     }
                 )
             }
@@ -715,16 +859,16 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         InkOutlinedButton(
-                            text = "Notas .md",
+                            text = "Solo .md",
                             icon = Icons.Rounded.Description,
                             onClick = onExportStudyNotesMd,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(0.9f)
                         )
                         InkPrimaryButton(
-                            text = "Audio + .md",
+                            text = "Exportar / ZIP",
                             icon = Icons.Rounded.IosShare,
                             onClick = onExportStudyBundle,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1.1f)
                         )
                     }
                 }

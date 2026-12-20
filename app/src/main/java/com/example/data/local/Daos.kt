@@ -179,19 +179,55 @@ interface QueueDao {
     }
 }
 
+data class MediaNoteCount(
+    val mediaId: String,
+    val noteCount: Int
+)
+
 @Dao
 interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE mediaId = :mediaId ORDER BY positionMs ASC")
     fun observeForMedia(mediaId: String): Flow<List<BookmarkEntity>>
 
-    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC LIMIT 100")
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC LIMIT 500")
     fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT mediaId, COUNT(*) AS noteCount FROM bookmarks GROUP BY mediaId")
+    fun observeNoteCountsByMedia(): Flow<List<MediaNoteCount>>
+
+    @Query(
+        """
+        SELECT c.audiobookId AS mediaId, COUNT(b.id) AS noteCount
+        FROM bookmarks b
+        INNER JOIN audiobook_chapters c ON b.mediaId = c.chapterId
+        GROUP BY c.audiobookId
+        """
+    )
+    fun observeNoteCountsByAudiobook(): Flow<List<MediaNoteCount>>
+
+    @Query(
+        """
+        SELECT * FROM bookmarks
+        WHERE label LIKE '%' || :query || '%'
+           OR note LIKE '%' || :query || '%'
+           OR itemTitle LIKE '%' || :query || '%'
+        ORDER BY createdAt DESC
+        LIMIT 60
+        """
+    )
+    suspend fun searchNotes(query: String): List<BookmarkEntity>
+
+    @Query("SELECT * FROM bookmarks WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): BookmarkEntity?
 
     @Query("SELECT * FROM bookmarks")
     suspend fun getAllOnce(): List<BookmarkEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Update
+    suspend fun update(bookmark: BookmarkEntity)
 
     @Query("DELETE FROM bookmarks WHERE id = :id")
     suspend fun deleteById(id: Long)

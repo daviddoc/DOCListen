@@ -51,7 +51,7 @@ import com.example.designsystem.InkTheme
 import com.example.ui.components.InkMediaArtwork
 import java.util.Locale
 
-private enum class EpisodeDetailFilter { ALL, UNPLAYED, DOWNLOADED }
+private enum class EpisodeDetailFilter { ALL, UNPLAYED, DOWNLOADED, WITH_NOTES }
 
 @Composable
 fun PodcastDetailScreen(
@@ -59,6 +59,7 @@ fun PodcastDetailScreen(
     episodes: List<EpisodeEntity>,
     activeMediaId: String?,
     fullEpisodeTitles: Boolean,
+    noteCounts: Map<String, Int> = emptyMap(),
     onBack: () -> Unit,
     onPlayEpisode: (EpisodeEntity) -> Unit,
     onEnqueueEpisode: (EpisodeEntity, Boolean) -> Unit,
@@ -87,11 +88,12 @@ fun PodcastDetailScreen(
         selectedGuids = emptySet()
     }
 
-    val filtered = remember(episodes, filterMode, sortOldestFirst, searchQuery) {
+    val filtered = remember(episodes, filterMode, sortOldestFirst, searchQuery, noteCounts) {
         val base = when (filterMode) {
             EpisodeDetailFilter.ALL -> episodes
             EpisodeDetailFilter.UNPLAYED -> episodes.filter { !it.isPlayed }
             EpisodeDetailFilter.DOWNLOADED -> episodes.filter { it.downloadStatus == "COMPLETED" }
+            EpisodeDetailFilter.WITH_NOTES -> episodes.filter { (noteCounts[it.guid] ?: 0) > 0 }
         }.let { list ->
             val q = searchQuery.trim()
             if (q.isBlank()) list
@@ -279,6 +281,17 @@ fun PodcastDetailScreen(
                                 onClick = { filterMode = EpisodeDetailFilter.DOWNLOADED }
                             )
                         }
+                        val withNotesCount = episodes.count { (noteCounts[it.guid] ?: 0) > 0 }
+                        if (withNotesCount > 0) {
+                            item {
+                                InkCompactTag(
+                                    label = "Con notas ($withNotesCount)",
+                                    selected = filterMode == EpisodeDetailFilter.WITH_NOTES,
+                                    onClick = { filterMode = EpisodeDetailFilter.WITH_NOTES },
+                                    modifier = Modifier.testTag("podcast_detail_filter_notes")
+                                )
+                            }
+                        }
                         item {
                             InkCompactTag(
                                 label = if (sortOldestFirst) "Antiguos ↑" else "Recientes ↓",
@@ -298,6 +311,7 @@ fun PodcastDetailScreen(
                         isPlayingHere = ep.guid == activeMediaId,
                         showArchiveButton = false,
                         fullTitle = fullEpisodeTitles,
+                        noteCount = noteCounts[ep.guid] ?: 0,
                         selectionMode = selectionMode,
                         isSelected = ep.guid in selectedGuids,
                         onToggleSelect = {

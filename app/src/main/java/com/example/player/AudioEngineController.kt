@@ -171,10 +171,15 @@ class AudioEngineController(
         startPlayable(playable, chapterIndex = 0)
     }
 
-    fun playEpisode(episode: EpisodeEntity) {
+    fun playEpisode(episode: EpisodeEntity, overridePositionMs: Long? = null) {
         scope.launch {
             val podcast = repository.observePodcast(episode.podcastFeedUrl).first()
-            val playable = repository.episodeToPlayable(episode, podcast)
+            val basePlayable = repository.episodeToPlayable(episode, podcast)
+            val playable = if (overridePositionMs != null) {
+                basePlayable.copy(positionMs = overridePositionMs.coerceAtLeast(0L))
+            } else {
+                basePlayable
+            }
             currentAudiobookChapters = emptyList()
             startPlayable(playable, chapterIndex = 0)
             // Fetch chapters & transcript in background
@@ -192,15 +197,20 @@ class AudioEngineController(
         }
     }
 
-    fun playAudiobook(book: AudiobookEntity, chapters: List<AudiobookChapterEntity>, startChapterIndex: Int? = null) {
+    fun playAudiobook(
+        book: AudiobookEntity,
+        chapters: List<AudiobookChapterEntity>,
+        startChapterIndex: Int? = null,
+        overridePositionMs: Long? = null
+    ) {
         if (chapters.isEmpty()) return
         currentAudiobookChapters = chapters.sortedBy { it.chapterIndex }
         val idx = (startChapterIndex ?: book.currentChapterIndex).coerceIn(0, currentAudiobookChapters.lastIndex)
         val ch = currentAudiobookChapters[idx]
-        val startPos = if (startChapterIndex == null || startChapterIndex == book.currentChapterIndex) {
-            book.currentPositionMs
-        } else {
-            0L
+        val startPos = when {
+            overridePositionMs != null -> overridePositionMs.coerceAtLeast(0L)
+            startChapterIndex == null || startChapterIndex == book.currentChapterIndex -> book.currentPositionMs
+            else -> 0L
         }
         val chapterItems = currentAudiobookChapters.map {
             ChapterItem(

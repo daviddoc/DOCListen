@@ -52,6 +52,16 @@ import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+data class StudyExportSelection(
+    val includeAudio: Boolean = true,
+    val includeMarkdown: Boolean = true,
+    val includeTranscriptVtt: Boolean = false
+) {
+    val hasAnyFile: Boolean get() = includeAudio || includeMarkdown || includeTranscriptVtt
+}
 
 class DOCListenRepository(
     private val context: Context,
@@ -75,6 +85,10 @@ class DOCListenRepository(
     val audiobooks: Flow<List<AudiobookEntity>> = db.audiobookDao().observeAll()
     val queueItems: Flow<List<QueueItemEntity>> = db.queueDao().observeQueue()
     val allBookmarks: Flow<List<BookmarkEntity>> = db.bookmarkDao().observeAll()
+    val noteCountsByMedia: Flow<Map<String, Int>> = db.bookmarkDao().observeNoteCountsByMedia()
+        .map { rows -> rows.associate { it.mediaId to it.noteCount } }
+    val noteCountsByAudiobook: Flow<Map<String, Int>> = db.bookmarkDao().observeNoteCountsByAudiobook()
+        .map { rows -> rows.associate { it.mediaId to it.noteCount } }
 
     val listeningSummary: Flow<ListeningSummary> = db.statsDao().observeAll().map { rows ->
         val radioSec = rows.filter { it.format == MediaFormat.RADIO.name }.sumOf { it.listenedSeconds }
@@ -628,13 +642,84 @@ class DOCListenRepository(
                 format = format.name,
                 itemTitle = itemTitle,
                 positionMs = positionMs,
-                label = label.trim().ifBlank { "Marcador" },
+                label = label.trim().ifBlank { "Nota" },
                 note = note.trim()
             )
         )
+        syncLocalStudyTranscriptFile(mediaId, itemTitle)
     }
 
-    suspend fun deleteBookmark(id: Long) = db.bookmarkDao().deleteById(id)
+    suspend fun updateBookmark(bookmark: BookmarkEntity) {
+        val cleaned = bookmark.copy(
+            positionMs = bookmark.positionMs.coerceAtLeast(0L),
+            label = bookmark.label.trim().ifBlank { "Nota" },
+            note = bookmark.note.trim()
+        )
+        db.bookmarkDao().update(cleaned)
+        syncLocalStudyTranscriptFile(cleaned.mediaId, cleaned.itemTitle)
+    }
+
+    suspend fun deleteBookmark(id: Long) {
+        val existing = db.bookmarkDao().getById(id)
+        db.bookmarkDao().deleteById(id)
+        if (existing != null) {
+            syncLocalStudyTranscriptFile(existing.mediaId, existing.itemTitle)
+        }
+    }
+
+    suspend fun searchBookmarks(query: String): List<BookmarkEntity> =
+        withContext(Dispatchers.IO) {
+            db.bookmarkDao().searchNotes(query.trim())
+        }
+
+    suspend fun getAudiobookChapterById(chapterId: String): AudiobookChapterEntity? =
+        db.audiobookDao().getChapterById(chapterId)
+
+    suspend fun getAudiobookById(bookId: String): AudiobookEntity? =
+        db.audiobookDao().getById(bookId)
+
+    suspend fun getAudiobookChaptersOnce(bookId: String): List<AudiobookChapterEntity> =
+        db.audiobookDao().getChaptersOnce(bookId)
+
+    /**
+     * Automatically creates/updates a local WebVTT transcript file for any audio as soon as the user
+     * saves their first study note (even when the audio has no RSS transcript).
+     */
+    private suspend fun syncLocalStudyTranscriptFile(mediaId: String, itemTitle: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "study_transcripts").apply { mkdirs() }
+            val safeKey = mediaId.hashCode().toUInt().toString(16)
+            val file = File(dir, "study_$safeKey.vtt")
+            val notes = db.bookmarkDao().observeForMedia(mediaId).first().sortedBy { it.positionMs }
+            if (notes.isEmpty()) {
+                if (file.exists()) file.delete()
+                return@runCatching
+            }
+            val vtt = buildVttFromNotesOnly(itemTitle, notes)
+            file.writeText(vtt, Charsets.UTF_8)
+        }
+    }
+
+    private fun buildVttFromNotesOnly(title: String, notes: List<BookmarkEntity>): String = buildString {
+        appendLine("WEBVTT")
+        appendLine("NOTE DOCListen Study Transcript — $title")
+        appendLine()
+        notes.forEachIndexed { idx, bm ->
+            val start = bm.positionMs.coerceAtLeast(0L)
+            val nextStart = notes.getOrNull(idx + 1)?.positionMs
+            val end = when {
+                nextStart != null && nextStart > start -> (nextStart - 250L).coerceAtLeast(start + 1500L)
+                else -> start + 8000L
+            }
+            appendLine("${idx + 1}")
+            appendLine("${formatMsVtt(start)} --> ${formatMsVtt(end)}")
+            appendLine("<v Nota>${bm.label.trim()}")
+            if (bm.note.isNotBlank()) {
+                bm.note.trim().lines().forEach { line -> appendLine(line) }
+            }
+            appendLine()
+        }
+    }
 
     suspend fun searchLocalLibrary(query: String): Triple<List<RadioStationEntity>, List<EpisodeEntity>, List<AudiobookEntity>> =
         withContext(Dispatchers.IO) {
@@ -950,6 +1035,52 @@ class DOCListenRepository(
         }
     }
 
+    fun buildStudyTranscriptVtt(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>
+    ): String {
+        val sortedNotes = bookmarks.sortedBy { it.positionMs }
+        data class VttItem(val startMs: Long, val endMs: Long, val lines: List<String>)
+
+        val items = mutableListOf<VttItem>()
+        sortedNotes.forEachIndexed { idx, bm ->
+            val start = bm.positionMs.coerceAtLeast(0L)
+            val nextStart = sortedNotes.getOrNull(idx + 1)?.positionMs
+            val end = when {
+                nextStart != null && nextStart > start -> (nextStart - 250L).coerceAtMost(start + 12000L).coerceAtLeast(start + 2000L)
+                item.durationMs > start -> (start + 8000L).coerceAtMost(item.durationMs)
+                else -> start + 8000L
+            }
+            val lines = buildList {
+                add("<v Nota>[NOTA] ${bm.label.trim()}")
+                if (bm.note.isNotBlank()) {
+                    bm.note.trim().lines().forEach { add(it) }
+                }
+            }
+            items.add(VttItem(start, end, lines))
+        }
+        transcriptCues.forEach { cue ->
+            val start = cue.startMs.coerceAtLeast(0L)
+            val end = if (cue.endMs > start) cue.endMs else start + 4000L
+            val prefix = if (!cue.speaker.isNullOrBlank()) "<v ${cue.speaker}>" else ""
+            items.add(VttItem(start, end, listOf("$prefix${cue.text.trim()}")))
+        }
+        val ordered = items.sortedBy { it.startMs }
+        return buildString {
+            appendLine("WEBVTT")
+            appendLine("NOTE ${item.title}")
+            if (item.subtitle.isNotBlank()) appendLine("NOTE ${item.subtitle}")
+            appendLine()
+            ordered.forEachIndexed { idx, entry ->
+                appendLine("${idx + 1}")
+                appendLine("${formatMsVtt(entry.startMs)} --> ${formatMsVtt(entry.endMs)}")
+                entry.lines.forEach { appendLine(it) }
+                appendLine()
+            }
+        }
+    }
+
     suspend fun exportStudyNotesMarkdownToUri(
         uri: Uri,
         item: PlayableAudio,
@@ -965,12 +1096,105 @@ class DOCListenRepository(
         }
     }
 
-    suspend fun exportStudyBundleAutomatic(
+    suspend fun exportStudyTranscriptVttToUri(
+        uri: Uri,
         item: PlayableAudio,
         bookmarks: List<BookmarkEntity>,
         transcriptCues: List<TranscriptCue>
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            val vtt = buildStudyTranscriptVtt(item, bookmarks, transcriptCues)
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(vtt.toByteArray(Charsets.UTF_8))
+            } ?: error("No se pudo escribir el archivo transcript (.vtt)")
+            "Transcript .vtt exportado (${bookmarks.size} notas)"
+        }
+    }
+
+    suspend fun exportStudyZipToUri(
+        uri: Uri,
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        selection: StudyExportSelection
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(selection.hasAnyFile) { "Selecciona al menos un archivo para exportar" }
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                writeStudyZipToStream(item, bookmarks, transcriptCues, selection, out)
+            } ?: error("No se pudo crear el archivo ZIP")
+            "ZIP exportado (${describeExportSelection(selection)})"
+        }
+    }
+
+    suspend fun exportStudyZipAutomatic(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        selection: StudyExportSelection
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(selection.hasAnyFile) { "Selecciona al menos un archivo para exportar" }
+            val safeGroup = sanitizeFileName(
+                if (item.format == MediaFormat.AUDIOBOOK) item.title else item.subtitle
+            ).ifBlank { "Estudio" }
+            val safeBase = sanitizeFileName(
+                if (item.format == MediaFormat.AUDIOBOOK) "${item.title} - ${item.subtitle}" else item.title
+            ).ifBlank { "estudio" }
+            val zipName = "$safeBase.zip"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/DOCListen/$safeGroup"
+                writeToMediaStoreDownloads(relativePath, zipName, "application/zip") { out ->
+                    writeStudyZipToStream(item, bookmarks, transcriptCues, selection, out)
+                }
+                "ZIP guardado en Descargas/DOCListen/$safeGroup/$zipName"
+            } else {
+                val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                val dir = File(base, "DOCListen/$safeGroup").apply { mkdirs() }
+                FileOutputStream(File(dir, zipName)).use { out ->
+                    writeStudyZipToStream(item, bookmarks, transcriptCues, selection, out)
+                }
+                "ZIP guardado en ${dir.name}/$zipName"
+            }
+        }
+    }
+
+    suspend fun exportStudyZipToFolder(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        selection: StudyExportSelection,
+        treeUri: Uri
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(selection.hasAnyFile) { "Selecciona al menos un archivo para exportar" }
+            val root = DocumentFile.fromTreeUri(context, treeUri)
+                ?: error("No hay acceso a la carpeta seleccionada")
+            val safeBase = sanitizeFileName(
+                if (item.format == MediaFormat.AUDIOBOOK) "${item.title} - ${item.subtitle}" else item.title
+            ).ifBlank { "estudio" }
+            val zipName = "$safeBase.zip"
+            root.findFile(zipName)?.delete()
+            val zipDoc = root.createFile("application/zip", zipName)
+                ?: root.createFile("application/octet-stream", zipName)
+                ?: error("No se pudo crear el ZIP en la carpeta elegida")
+            context.contentResolver.openOutputStream(zipDoc.uri)?.use { out ->
+                writeStudyZipToStream(item, bookmarks, transcriptCues, selection, out)
+            } ?: error("No se pudo escribir el archivo ZIP")
+            val folderLabel = root.name ?: "carpeta elegida"
+            "ZIP exportado en $folderLabel/$zipName"
+        }
+    }
+
+    suspend fun exportStudyFilesAutomatic(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        selection: StudyExportSelection
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(selection.hasAnyFile) { "Selecciona al menos un archivo para exportar" }
             val (ext, mime) = detectPlayableExtensionAndMime(item)
             val safeGroup = sanitizeFileName(
                 if (item.format == MediaFormat.AUDIOBOOK) item.title else item.subtitle
@@ -980,40 +1204,58 @@ class DOCListenRepository(
             ).ifBlank { "audio" }
             val audioFileName = "$safeBase.$ext"
             val mdFileName = "$safeBase.md"
-            val mdContent = buildStudyNotesMarkdown(item, bookmarks, transcriptCues, audioFileName)
+            val vttFileName = "$safeBase.vtt"
+            val mdContent = if (selection.includeMarkdown) {
+                buildStudyNotesMarkdown(item, bookmarks, transcriptCues, if (selection.includeAudio) audioFileName else null)
+            } else null
+            val vttContent = if (selection.includeTranscriptVtt) {
+                buildStudyTranscriptVtt(item, bookmarks, transcriptCues)
+            } else null
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/DOCListen/$safeGroup"
-                // 1. Write Audio file to Downloads/DOCListen/<Group>/
-                writeToMediaStoreDownloads(relativePath, audioFileName, mime) { out ->
-                    writePlayableAudioToStream(item, out)
+                if (selection.includeAudio) {
+                    writeToMediaStoreDownloads(relativePath, audioFileName, mime) { out ->
+                        writePlayableAudioToStream(item, out)
+                    }
                 }
-                // 2. Write Markdown notes right beside the audio file
-                writeToMediaStoreDownloads(relativePath, mdFileName, "text/markdown") { out ->
-                    out.write(mdContent.toByteArray(Charsets.UTF_8))
+                if (mdContent != null) {
+                    writeToMediaStoreDownloads(relativePath, mdFileName, "text/markdown") { out ->
+                        out.write(mdContent.toByteArray(Charsets.UTF_8))
+                    }
                 }
-                "Paquete guardado en Descargas/DOCListen/$safeGroup/ (audio + .md)"
+                if (vttContent != null) {
+                    writeToMediaStoreDownloads(relativePath, vttFileName, "text/vtt") { out ->
+                        out.write(vttContent.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                "Guardado en Descargas/DOCListen/$safeGroup/ (${describeExportSelection(selection)})"
             } else {
                 val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
                 val dir = File(base, "DOCListen/$safeGroup").apply { mkdirs() }
-                FileOutputStream(File(dir, audioFileName)).use { out ->
-                    writePlayableAudioToStream(item, out)
+                if (selection.includeAudio) {
+                    FileOutputStream(File(dir, audioFileName)).use { out -> writePlayableAudioToStream(item, out) }
                 }
-                FileOutputStream(File(dir, mdFileName)).use { out ->
-                    out.write(mdContent.toByteArray(Charsets.UTF_8))
+                if (mdContent != null) {
+                    FileOutputStream(File(dir, mdFileName)).use { out -> out.write(mdContent.toByteArray(Charsets.UTF_8)) }
                 }
-                "Guardado en ${dir.name}/ ($audioFileName + $mdFileName)"
+                if (vttContent != null) {
+                    FileOutputStream(File(dir, vttFileName)).use { out -> out.write(vttContent.toByteArray(Charsets.UTF_8)) }
+                }
+                "Guardado en ${dir.name}/ (${describeExportSelection(selection)})"
             }
         }
     }
 
-    suspend fun exportStudyBundleToCustomFolder(
+    suspend fun exportStudyFilesToFolder(
         item: PlayableAudio,
         bookmarks: List<BookmarkEntity>,
         transcriptCues: List<TranscriptCue>,
+        selection: StudyExportSelection,
         treeUri: Uri
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            require(selection.hasAnyFile) { "Selecciona al menos un archivo para exportar" }
             val root = DocumentFile.fromTreeUri(context, treeUri)
                 ?: error("No hay acceso a la carpeta seleccionada")
             val (ext, mime) = detectPlayableExtensionAndMime(item)
@@ -1022,30 +1264,126 @@ class DOCListenRepository(
             ).ifBlank { "audio" }
             val audioFileName = "$safeBase.$ext"
             val mdFileName = "$safeBase.md"
-            val mdContent = buildStudyNotesMarkdown(item, bookmarks, transcriptCues, audioFileName)
+            val vttFileName = "$safeBase.vtt"
 
-            // 1. Write Audio file
-            root.findFile(audioFileName)?.delete()
-            val audioDoc = root.createFile(mime, audioFileName)
-                ?: root.createFile("application/octet-stream", audioFileName)
-                ?: error("No se pudo crear el audio en la carpeta elegida")
-            context.contentResolver.openOutputStream(audioDoc.uri)?.use { out ->
-                writePlayableAudioToStream(item, out)
-            } ?: error("No se pudo escribir el archivo de audio")
-
-            // 2. Write Markdown notes file side-by-side
-            root.findFile(mdFileName)?.delete()
-            val mdDoc = root.createFile("text/markdown", mdFileName)
-                ?: root.createFile("text/plain", mdFileName)
-                ?: error("No se pudo crear el archivo .md en la carpeta elegida")
-            context.contentResolver.openOutputStream(mdDoc.uri)?.use { out ->
-                out.write(mdContent.toByteArray(Charsets.UTF_8))
-            } ?: error("No se pudo escribir el archivo Markdown")
+            if (selection.includeAudio) {
+                root.findFile(audioFileName)?.delete()
+                val audioDoc = root.createFile(mime, audioFileName)
+                    ?: root.createFile("application/octet-stream", audioFileName)
+                    ?: error("No se pudo crear el audio en la carpeta elegida")
+                context.contentResolver.openOutputStream(audioDoc.uri)?.use { out ->
+                    writePlayableAudioToStream(item, out)
+                } ?: error("No se pudo escribir el archivo de audio")
+            }
+            if (selection.includeMarkdown) {
+                val mdContent = buildStudyNotesMarkdown(
+                    item,
+                    bookmarks,
+                    transcriptCues,
+                    if (selection.includeAudio) audioFileName else null
+                )
+                root.findFile(mdFileName)?.delete()
+                val mdDoc = root.createFile("text/markdown", mdFileName)
+                    ?: root.createFile("text/plain", mdFileName)
+                    ?: error("No se pudo crear el archivo .md en la carpeta elegida")
+                context.contentResolver.openOutputStream(mdDoc.uri)?.use { out ->
+                    out.write(mdContent.toByteArray(Charsets.UTF_8))
+                } ?: error("No se pudo escribir el archivo Markdown")
+            }
+            if (selection.includeTranscriptVtt) {
+                val vttContent = buildStudyTranscriptVtt(item, bookmarks, transcriptCues)
+                root.findFile(vttFileName)?.delete()
+                val vttDoc = root.createFile("text/vtt", vttFileName)
+                    ?: root.createFile("text/plain", vttFileName)
+                    ?: error("No se pudo crear el archivo .vtt en la carpeta elegida")
+                context.contentResolver.openOutputStream(vttDoc.uri)?.use { out ->
+                    out.write(vttContent.toByteArray(Charsets.UTF_8))
+                } ?: error("No se pudo escribir el archivo .vtt")
+            }
 
             val folderLabel = root.name ?: "carpeta elegida"
-            "Paquete exportado en $folderLabel/ (audio + notas .md)"
+            "Exportado en $folderLabel/ (${describeExportSelection(selection)})"
         }
     }
+
+    private fun writeStudyZipToStream(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        selection: StudyExportSelection,
+        output: OutputStream
+    ) {
+        val (ext, _) = detectPlayableExtensionAndMime(item)
+        val safeBase = sanitizeFileName(
+            if (item.format == MediaFormat.AUDIOBOOK) "${item.title} - ${item.subtitle}" else item.title
+        ).ifBlank { "estudio" }
+        val audioFileName = "$safeBase.$ext"
+
+        ZipOutputStream(output).use { zip ->
+            if (selection.includeMarkdown) {
+                val md = buildStudyNotesMarkdown(
+                    item,
+                    bookmarks,
+                    transcriptCues,
+                    if (selection.includeAudio) audioFileName else null
+                )
+                zip.putNextEntry(ZipEntry("$safeBase.md"))
+                zip.write(md.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            if (selection.includeTranscriptVtt) {
+                val vtt = buildStudyTranscriptVtt(item, bookmarks, transcriptCues)
+                zip.putNextEntry(ZipEntry("$safeBase.vtt"))
+                zip.write(vtt.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            if (selection.includeAudio) {
+                zip.putNextEntry(ZipEntry(audioFileName))
+                writePlayableAudioToStream(item, zip)
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun describeExportSelection(selection: StudyExportSelection): String = buildList {
+        if (selection.includeAudio) add("audio")
+        if (selection.includeMarkdown) add(".md")
+        if (selection.includeTranscriptVtt) add(".vtt")
+    }.joinToString(" + ")
+
+    private fun formatMsVtt(ms: Long): String {
+        val clamped = ms.coerceAtLeast(0L)
+        val totalSec = clamped / 1000L
+        val millis = clamped % 1000L
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return String.format(Locale.US, "%02d:%02d:%02d.%03d", h, m, s, millis)
+    }
+
+    suspend fun exportStudyBundleAutomatic(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>
+    ): Result<String> = exportStudyFilesAutomatic(
+        item = item,
+        bookmarks = bookmarks,
+        transcriptCues = transcriptCues,
+        selection = StudyExportSelection(includeAudio = true, includeMarkdown = true, includeTranscriptVtt = false)
+    )
+
+    suspend fun exportStudyBundleToCustomFolder(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        treeUri: Uri
+    ): Result<String> = exportStudyFilesToFolder(
+        item = item,
+        bookmarks = bookmarks,
+        transcriptCues = transcriptCues,
+        selection = StudyExportSelection(includeAudio = true, includeMarkdown = true, includeTranscriptVtt = false),
+        treeUri = treeUri
+    )
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun writeToMediaStoreDownloads(

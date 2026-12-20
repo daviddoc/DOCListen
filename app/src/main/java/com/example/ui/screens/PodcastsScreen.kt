@@ -132,6 +132,7 @@ fun PodcastsScreen(
     downloadedEpisodes: List<EpisodeEntity>,
     discoveryState: AsyncLoadState<List<PodcastSearchResult>>,
     activeMediaId: String?,
+    noteCounts: Map<String, Int> = emptyMap(),
     isBusy: Boolean,
     onSearchPodcasts: (String, PodcastDirectorySource) -> Unit,
     onSubscribeRss: (String) -> Unit,
@@ -405,6 +406,7 @@ fun PodcastsScreen(
                                                         isPlayingHere = ep.guid == activeMediaId,
                                                         showArchiveButton = true,
                                                         fullTitle = fullEpisodeTitles,
+                                                        noteCount = noteCounts[ep.guid] ?: 0,
                                                         selectionMode = selectionMode,
                                                         isSelected = isSelected,
                                                         onToggleSelect = { toggleSelect(ep.guid) },
@@ -427,6 +429,7 @@ fun PodcastsScreen(
                                                 isPlayingHere = ep.guid == activeMediaId,
                                                 showArchiveButton = true,
                                                 fullTitle = fullEpisodeTitles,
+                                                noteCount = noteCounts[ep.guid] ?: 0,
                                                 selectionMode = selectionMode,
                                                 isSelected = isSelected,
                                                 onToggleSelect = { toggleSelect(ep.guid) },
@@ -599,6 +602,7 @@ fun PodcastsScreen(
                                         isPlayingHere = ep.guid == activeMediaId,
                                         showArchiveButton = false,
                                         fullTitle = fullEpisodeTitles,
+                                        noteCount = noteCounts[ep.guid] ?: 0,
                                         selectionMode = selectionMode,
                                         isSelected = ep.guid in selectedGuids,
                                         onToggleSelect = { toggleSelect(ep.guid) },
@@ -933,6 +937,7 @@ fun PodcastEpisodeCard(
     isPlayingHere: Boolean,
     showArchiveButton: Boolean,
     fullTitle: Boolean = false,
+    noteCount: Int = 0,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelect: () -> Unit = {},
@@ -1007,6 +1012,7 @@ fun PodcastEpisodeCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     val hasTags = isPlayingHere ||
+                        noteCount > 0 ||
                         isDownloaded ||
                         isDownloading ||
                         !episode.chaptersUrl.isNullOrBlank() ||
@@ -1028,6 +1034,12 @@ fun PodcastEpisodeCard(
                                     text = "SONANDO",
                                     style = InkTheme.typography.badge.copy(fontWeight = FontWeight.Bold),
                                     color = colors.ink
+                                )
+                            }
+                            if (noteCount > 0) {
+                                InkBadge(
+                                    text = if (noteCount == 1) "1 NOTA" else "$noteCount NOTAS",
+                                    inverted = true
                                 )
                             }
                             if (isDownloaded) {

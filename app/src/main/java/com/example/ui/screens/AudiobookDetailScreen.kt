@@ -60,6 +60,7 @@ fun AudiobookDetailScreen(
     book: AudiobookEntity?,
     chapters: List<AudiobookChapterEntity>,
     activeMediaId: String?,
+    noteCounts: Map<String, Int> = emptyMap(),
     onBack: () -> Unit,
     onPlayBook: (AudiobookEntity, List<AudiobookChapterEntity>, Int?) -> Unit,
     onDownloadAll: (String) -> Unit,
@@ -154,8 +155,15 @@ fun AudiobookDetailScreen(
                                     style = InkTheme.typography.subtitle,
                                     color = colors.inkSecondary
                                 )
+                                val totalBookNotes = chapters.sumOf { noteCounts[it.chapterId] ?: 0 }
                                 Text(
-                                    text = "${chapters.size} capítulos • $offlineCount offline",
+                                    text = buildString {
+                                        append("${chapters.size} capítulos • $offlineCount offline")
+                                        if (totalBookNotes > 0) {
+                                            append(" • ")
+                                            append(if (totalBookNotes == 1) "1 nota" else "$totalBookNotes notas")
+                                        }
+                                    },
                                     style = InkTheme.typography.caption,
                                     color = colors.inkMuted
                                 )
@@ -287,9 +295,10 @@ fun AudiobookDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
+                                val chNotes = noteCounts[ch.chapterId] ?: 0
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (isPlayingHere) {
                                         Icon(
@@ -302,6 +311,12 @@ fun AudiobookDetailScreen(
                                             text = "SONANDO ·",
                                             style = InkTheme.typography.badge.copy(fontWeight = FontWeight.Bold),
                                             color = colors.ink
+                                        )
+                                    }
+                                    if (chNotes > 0) {
+                                        InkBadge(
+                                            text = if (chNotes == 1) "1 NOTA" else "$chNotes NOTAS",
+                                            inverted = true
                                         )
                                     }
                                     Text(
