@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -39,17 +40,15 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Forward30
-import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
@@ -317,24 +316,36 @@ fun NowPlayingScreen(
                     }
                 }
 
-                if (item != null && item.format != MediaFormat.RADIO) {
-                    PlayerTransportIcon(
-                        icon = Icons.Rounded.BookmarkAdd,
-                        contentDescription = "Añadir nota de estudio en este segundo",
-                        iconSize = 26.dp,
-                        touchSize = 50.dp,
-                        onClick = openNewStudyNote,
-                        modifier = Modifier.testTag("player_add_bookmark_btn")
-                    )
-                } else if (item != null) {
-                    PlayerTransportIcon(
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = "Reconectar emisora",
-                        iconSize = 26.dp,
-                        touchSize = 50.dp,
-                        onClick = onRetry,
-                        modifier = Modifier.testTag("player_reconnect_btn")
-                    )
+                if (item != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (item.format != MediaFormat.RADIO) {
+                            PlayerTransportIcon(
+                                icon = Icons.Rounded.NoteAdd,
+                                contentDescription = "Añadir nota de estudio en este segundo",
+                                iconSize = 25.dp,
+                                touchSize = 48.dp,
+                                onClick = openNewStudyNote,
+                                modifier = Modifier.testTag("player_add_bookmark_btn")
+                            )
+                        } else {
+                            PlayerTransportIcon(
+                                icon = Icons.Rounded.Refresh,
+                                contentDescription = "Reconectar emisora",
+                                iconSize = 25.dp,
+                                touchSize = 48.dp,
+                                onClick = onRetry,
+                                modifier = Modifier.testTag("player_reconnect_btn")
+                            )
+                        }
+                        PlayerTransportIcon(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Más opciones (Información, Exportar y Descargas)",
+                            iconSize = 26.dp,
+                            touchSize = 48.dp,
+                            onClick = { activeSheet = PlayerToolSheet.MORE },
+                            modifier = Modifier.testTag("player_more_btn")
+                        )
+                    }
                 } else {
                     Spacer(modifier = Modifier.size(50.dp))
                 }
@@ -490,47 +501,16 @@ fun NowPlayingScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            when (item.format) {
-                                MediaFormat.PODCAST -> {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        InkIconButton(
-                                            icon = Icons.Rounded.IosShare,
-                                            contentDescription = "Exportar episodio como audio",
-                                            bordered = false,
-                                            onClick = onExportCurrentPodcast,
-                                            modifier = Modifier.testTag("player_export_btn")
-                                        )
-                                        InkIconButton(
-                                            icon = if (isCurrentEpisodeDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                            contentDescription = if (isCurrentEpisodeDownloaded) "Descargado offline (toca para borrar)" else "Descargar episodio offline",
-                                            inverted = isCurrentEpisodeDownloaded,
-                                            bordered = true,
-                                            onClick = onToggleDownload,
-                                            modifier = Modifier.testTag("player_download_btn")
-                                        )
-                                    }
-                                }
-                                MediaFormat.RADIO -> {
-                                    InkIconButton(
-                                        icon = if (isCurrentRadioFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = if (isCurrentRadioFavorite) "Quitar de favoritos" else "Guardar emisora en favoritos",
-                                        inverted = isCurrentRadioFavorite,
-                                        bordered = true,
-                                        onClick = onToggleRadioFavorite,
-                                        modifier = Modifier.testTag("player_radio_fav_btn")
-                                    )
-                                }
-                                MediaFormat.AUDIOBOOK -> {
-                                    InkIconButton(
-                                        icon = Icons.Rounded.IosShare,
-                                        contentDescription = "Exportar capítulo y notas de estudio",
-                                        bordered = false,
-                                        onClick = onExportStudyBundle,
-                                        modifier = Modifier.testTag("player_audiobook_export_btn")
-                                    )
-                                }
+                            if (item.format == MediaFormat.RADIO) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                InkIconButton(
+                                    icon = if (isCurrentRadioFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (isCurrentRadioFavorite) "Quitar de favoritos" else "Guardar emisora en favoritos",
+                                    inverted = isCurrentRadioFavorite,
+                                    bordered = true,
+                                    onClick = onToggleRadioFavorite,
+                                    modifier = Modifier.testTag("player_radio_fav_btn")
+                                )
                             }
                         }
 
@@ -630,7 +610,7 @@ fun NowPlayingScreen(
                                             .clip(pillShape)
                                             .background(colors.ink.copy(alpha = 0.06f), pillShape)
                                             .border(InkTheme.spacing.strokeStrong, colors.borderStrong, pillShape)
-                                            .clickable { activeSheet = PlayerToolSheet.NOTES }
+                                            .clickable { activeSheet = PlayerToolSheet.STUDY }
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
                                             .testTag("player_live_active_note_pill"),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -883,7 +863,7 @@ fun NowPlayingScreen(
                     }
                 }
 
-                // 6. Floating Bottom Tool Icon Dock with larger, crisp 28dp icons
+                // 6. Floating Accessible Labeled Bottom Dock
                 PlayerBottomIconDock(
                     speed = playbackState.speed,
                     isRadio = isRadio,
@@ -891,10 +871,11 @@ fun NowPlayingScreen(
                     sleepActive = sleepState.isActive,
                     sleepLabel = when (sleepState.mode) {
                         SleepTimerMode.MINUTES -> "${(sleepState.remainingSeconds + 59) / 60}m"
-                        SleepTimerMode.END_OF_ITEM -> if (sleepState.remainingItems > 1) "${sleepState.remainingItems}c" else "FIN"
+                        SleepTimerMode.END_OF_ITEM -> if (sleepState.remainingItems > 1) "${sleepState.remainingItems} cap" else "Fin"
                         SleepTimerMode.OFF -> null
                     },
-                    hasBookmarksOrChapters = bookmarks.isNotEmpty() || playbackState.chapters.isNotEmpty(),
+                    studyNotesCount = bookmarks.size,
+                    hasChapters = playbackState.chapters.isNotEmpty(),
                     hasQueueItems = queueItems.isNotEmpty(),
                     onOpenSheet = { activeSheet = it },
                     modifier = Modifier
@@ -929,11 +910,9 @@ fun NowPlayingScreen(
                             }
                         )
                     }
-                    PlayerToolSheet.NOTES -> {
-                        PlayerNotesSheetContent(
+                    PlayerToolSheet.STUDY -> {
+                        PlayerStudySheetContent(
                             playbackState = playbackState,
-                            isRadio = isRadio,
-                            showNotesHtml = item.showNotesHtml,
                             bookmarks = bookmarks,
                             onTogglePlayPause = onTogglePlayPause,
                             onRewind = onRewind,
@@ -950,23 +929,61 @@ fun NowPlayingScreen(
                         )
                     }
                     PlayerToolSheet.CHAPTERS -> {
-                        PlayerChaptersAndBookmarksSheetContent(
+                        PlayerChaptersSheetContent(
                             playbackState = playbackState,
-                            isRadio = isRadio,
-                            bookmarks = bookmarks,
                             onSelectChapter = {
                                 onSelectChapter(it)
                                 activeSheet = null
-                            },
+                            }
+                        )
+                    }
+                    PlayerToolSheet.INFO -> {
+                        PlayerInfoSheetContent(
+                            playbackState = playbackState,
+                            isCurrentEpisodeDownloaded = isCurrentEpisodeDownloaded,
+                            notesCount = bookmarks.size,
                             onSeekTo = {
                                 onSeekTo(it)
                                 activeSheet = null
                             },
-                            onOpenAddBookmark = openNewStudyNote,
-                            onEditBookmark = openEditStudyNote,
-                            onDeleteBookmark = onDeleteBookmark,
-                            onExportStudyNotesMd = onExportStudyNotesMd,
-                            onExportStudyBundle = onExportStudyBundle
+                            onOpenPodcastSubscription = { feedUrl ->
+                                activeSheet = null
+                                onOpenPodcastSubscription(feedUrl)
+                            }
+                        )
+                    }
+                    PlayerToolSheet.MORE -> {
+                        PlayerMoreSheetContent(
+                            playbackState = playbackState,
+                            isCurrentEpisodeDownloaded = isCurrentEpisodeDownloaded,
+                            isCurrentRadioFavorite = isCurrentRadioFavorite,
+                            notesCount = bookmarks.size,
+                            onOpenInfo = { activeSheet = PlayerToolSheet.INFO },
+                            onOpenStudy = { activeSheet = PlayerToolSheet.STUDY },
+                            onExportStudyBundle = {
+                                activeSheet = null
+                                onExportStudyBundle()
+                            },
+                            onExportCurrentPodcast = {
+                                activeSheet = null
+                                onExportCurrentPodcast()
+                            },
+                            onToggleDownload = {
+                                activeSheet = null
+                                onToggleDownload()
+                            },
+                            onOpenPodcastSubscription = { feedUrl ->
+                                activeSheet = null
+                                onOpenPodcastSubscription(feedUrl)
+                            },
+                            onToggleRadioFavorite = {
+                                activeSheet = null
+                                onToggleRadioFavorite()
+                            },
+                            onRetry = {
+                                activeSheet = null
+                                onRetry()
+                            }
                         )
                     }
                     PlayerToolSheet.AUDIO_FX -> {
@@ -982,7 +999,7 @@ fun NowPlayingScreen(
                         PlayerSleepSheetContent(
                             sleepState = sleepState,
                             prefs = prefs,
-                            isRadio = isRadio,
+                            mediaFormat = item.format,
                             onStartSleepMinutes = onStartSleepMinutes,
                             onStartSleepEndOfItem = onStartSleepEndOfItem,
                             onExtendSleep = onExtendSleep,
@@ -1180,170 +1197,241 @@ private fun PlayerBottomIconDock(
     hasAudioFxActive: Boolean,
     sleepActive: Boolean,
     sleepLabel: String?,
-    hasBookmarksOrChapters: Boolean,
+    studyNotesCount: Int,
+    hasChapters: Boolean,
     hasQueueItems: Boolean,
     onOpenSheet: (PlayerToolSheet) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = InkTheme.colors
     val spacing = InkTheme.spacing
-    val dockShape = InkTheme.shapes.container(roundedRadius = 26.dp, pillRadius = 34.dp)
+    val dockShape = InkTheme.shapes.container(roundedRadius = 24.dp, pillRadius = 32.dp)
 
     Column(
         modifier = modifier
             .clip(dockShape)
             .background(colors.paper, dockShape)
             .border(spacing.strokeStrong, colors.borderStrong, dockShape)
-            .padding(top = 8.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
+            .padding(top = 8.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
             .testTag("player_bottom_dock"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .width(36.dp)
+                .width(34.dp)
                 .height(3.dp)
                 .background(colors.inkMuted, CircleShape)
         )
         Spacer(modifier = Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 1. Queue
-            DockIconButton(
+            LabeledDockButton(
+                label = "Cola",
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
                 contentDescription = "Cola de reproducción",
                 highlighted = hasQueueItems,
                 onClick = { onOpenSheet(PlayerToolSheet.QUEUE) },
-                modifier = Modifier.testTag("dock_queue_btn")
-            )
-            // 2. Notes & Transcript
-            DockIconButton(
-                icon = Icons.Outlined.Info,
-                contentDescription = "Notas y transcripción",
-                highlighted = false,
-                onClick = { onOpenSheet(PlayerToolSheet.NOTES) },
-                modifier = Modifier.testTag("dock_notes_btn")
-            )
-            // 3. Chapters & Bookmarks
-            DockIconButton(
-                icon = if (hasBookmarksOrChapters) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                contentDescription = "Capítulos y marcadores",
-                highlighted = false,
-                onClick = { onOpenSheet(PlayerToolSheet.CHAPTERS) },
-                modifier = Modifier.testTag("dock_chapters_btn")
-            )
-            // 4. Speed & Voice FX
-            Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
-                    .clip(CircleShape)
-                    .clickable { onOpenSheet(PlayerToolSheet.AUDIO_FX) }
-                    .testTag("dock_speed_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                val pillShape = InkTheme.shapes.badge(roundedRadius = 14.dp)
-                Box(
+                    .weight(1f)
+                    .testTag("dock_queue_btn")
+            )
+
+            if (isRadio) {
+                // 2 (Radio). Station Info
+                LabeledDockButton(
+                    label = "Info",
+                    icon = Icons.Outlined.Info,
+                    contentDescription = "Información de la emisora",
+                    highlighted = false,
+                    onClick = { onOpenSheet(PlayerToolSheet.INFO) },
                     modifier = Modifier
-                        .then(
-                            if (hasAudioFxActive) {
-                                Modifier
-                                    .background(colors.ink, pillShape)
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            } else {
-                                Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .testTag("dock_info_btn")
+                )
+                // 3 (Radio). Voice FX
+                LabeledDockButton(
+                    label = "Voz",
+                    icon = Icons.Rounded.GraphicEq,
+                    contentDescription = "Mejora y refuerzo de voz",
+                    inverted = hasAudioFxActive,
+                    onClick = { onOpenSheet(PlayerToolSheet.AUDIO_FX) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dock_speed_btn")
+                )
+            } else {
+                // 2 (Podcast / Audiobook). Study (Notes & Transcript)
+                LabeledDockButton(
+                    label = "Estudio",
+                    icon = Icons.Rounded.EditNote,
+                    contentDescription = if (studyNotesCount > 0) "Estudio y transcripción ($studyNotesCount notas)" else "Estudio y transcripción",
+                    badgeText = if (studyNotesCount > 0) "$studyNotesCount" else null,
+                    highlighted = studyNotesCount > 0,
+                    onClick = { onOpenSheet(PlayerToolSheet.STUDY) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dock_notes_btn")
+                )
+                // 3 (Podcast / Audiobook). Chapters
+                LabeledDockButton(
+                    label = "Capítulos",
+                    icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                    contentDescription = "Índice de capítulos",
+                    highlighted = hasChapters,
+                    onClick = { onOpenSheet(PlayerToolSheet.CHAPTERS) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dock_chapters_btn")
+                )
+                // 4 (Podcast / Audiobook). Speed & Voice FX
+                val speedText = formatSpeedLabel(speed)
+                val pillShape = InkTheme.shapes.badge(roundedRadius = 10.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 56.dp)
+                        .clip(InkTheme.shapes.control(roundedRadius = 12.dp, pillRadius = 18.dp))
+                        .clickable { onOpenSheet(PlayerToolSheet.AUDIO_FX) }
+                        .padding(vertical = 4.dp)
+                        .testTag("dock_speed_btn"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = if (isRadio) "VOZ" else formatSpeedLabel(speed),
-                        style = InkTheme.typography.button.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        ),
-                        color = if (hasAudioFxActive) colors.paper else colors.ink,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
-                    )
-                }
-            }
-            // 5. Sleep Timer
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
-                    .clip(CircleShape)
-                    .clickable { onOpenSheet(PlayerToolSheet.SLEEP) }
-                    .testTag("dock_sleep_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                if (sleepActive && !sleepLabel.isNullOrBlank()) {
-                    val pillShape = InkTheme.shapes.badge(roundedRadius = 14.dp)
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .background(colors.ink, pillShape)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            .height(28.dp)
+                            .then(
+                                if (hasAudioFxActive) {
+                                    Modifier
+                                        .background(colors.ink, pillShape)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                } else {
+                                    Modifier.padding(horizontal = 4.dp)
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bedtime,
-                            contentDescription = "Temporizador activo",
-                            tint = colors.paper,
-                            modifier = Modifier.size(16.dp)
-                        )
                         Text(
-                            text = sleepLabel,
-                            style = InkTheme.typography.badge.copy(fontSize = 12.sp),
-                            color = colors.paper,
+                            text = speedText,
+                            style = InkTheme.typography.button.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            ),
+                            color = if (hasAudioFxActive) colors.paper else colors.ink,
+                            textAlign = TextAlign.Center,
                             maxLines = 1
                         )
                     }
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Bedtime,
-                        contentDescription = "Temporizador de apagado",
-                        tint = colors.ink,
-                        modifier = Modifier.size(28.dp)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Ritmo",
+                        style = InkTheme.typography.badge.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = if (hasAudioFxActive) colors.ink else colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+
+            // Last. Sleep Timer
+            LabeledDockButton(
+                label = if (sleepActive && !sleepLabel.isNullOrBlank()) sleepLabel else "Dormir",
+                icon = Icons.Rounded.Bedtime,
+                contentDescription = if (sleepActive) "Temporizador activo ($sleepLabel)" else "Temporizador de apagado",
+                inverted = sleepActive,
+                onClick = { onOpenSheet(PlayerToolSheet.SLEEP) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dock_sleep_btn")
+            )
         }
     }
 }
 
 @Composable
-private fun DockIconButton(
+private fun LabeledDockButton(
+    label: String,
     icon: ImageVector,
     contentDescription: String,
-    highlighted: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    inverted: Boolean = false,
+    badgeText: String? = null
 ) {
     val colors = InkTheme.colors
-    Box(
+    val itemShape = InkTheme.shapes.control(roundedRadius = 12.dp, pillRadius = 18.dp)
+    val pillShape = InkTheme.shapes.badge(roundedRadius = 10.dp)
+    Column(
         modifier = modifier
-            .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .defaultMinSize(minWidth = 48.dp, minHeight = 56.dp)
+            .clip(itemShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(42.dp)
+                .height(28.dp)
                 .then(
-                    if (highlighted) Modifier.border(1.5.dp, colors.borderStrong, CircleShape)
-                    else Modifier
+                    when {
+                        inverted -> Modifier
+                            .background(colors.ink, pillShape)
+                            .padding(horizontal = 8.dp)
+                        highlighted && badgeText == null -> Modifier
+                            .border(1.2.dp, colors.borderStrong, pillShape)
+                            .padding(horizontal = 7.dp)
+                        else -> Modifier.padding(horizontal = 4.dp)
+                    }
                 ),
-            contentAlignment = Alignment.Center
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = colors.ink,
-                modifier = Modifier.size(28.dp)
+                tint = if (inverted) colors.paper else colors.ink,
+                modifier = Modifier.size(23.dp)
             )
+            if (!badgeText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .background(colors.ink, CircleShape)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = InkTheme.typography.badge.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = colors.paper,
+                        maxLines = 1
+                    )
+                }
+            }
         }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = InkTheme.typography.badge.copy(
+                fontSize = 11.sp,
+                fontWeight = if (inverted || highlighted) FontWeight.Bold else FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            ),
+            color = if (inverted || highlighted) colors.ink else colors.inkSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
