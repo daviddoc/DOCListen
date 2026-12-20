@@ -1,7 +1,7 @@
 package com.example.data.remote
 
-import com.example.BuildConfig
 import com.example.data.local.AudiobookChapterEntity
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.AudiobookCatalogSource
 import com.example.data.model.AudiobookSource
 import com.example.data.model.LibriVoxBookPreview
@@ -15,7 +15,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -129,7 +128,6 @@ class OpenAudioApis {
     ): List<PodcastSearchResult> = when (source) {
         PodcastDirectorySource.FYYD -> searchFyydPodcasts(query, limit)
         PodcastDirectorySource.GPODDER -> searchGPodderPodcasts(query, limit)
-        PodcastDirectorySource.PODCAST_INDEX -> searchPodcastIndex(query, limit)
         PodcastDirectorySource.APPLE -> searchApplePodcasts(query, limit)
     }
 
@@ -209,67 +207,6 @@ class OpenAudioApis {
                             genre = "gPodder",
                             trackCount = subs,
                             source = PodcastDirectorySource.GPODDER
-                        )
-                    )
-                }
-                out
-            }
-        }
-
-    private suspend fun searchPodcastIndex(query: String, limit: Int): List<PodcastSearchResult> =
-        withContext(Dispatchers.IO) {
-            val apiKey = BuildConfig.PODCAST_INDEX_API_KEY.trim()
-            val apiSecret = BuildConfig.PODCAST_INDEX_API_SECRET.trim()
-            val isConfigured = apiKey.isNotBlank() &&
-                apiSecret.isNotBlank() &&
-                apiKey != "MY_PODCAST_INDEX_API_KEY" &&
-                apiSecret != "MY_PODCAST_INDEX_API_SECRET"
-
-            if (!isConfigured) {
-                throw IllegalStateException(
-                    "Podcast Index requiere tus claves gratuitas PODCAST_INDEX_API_KEY y PODCAST_INDEX_API_SECRET en el panel Secrets de AI Studio (obtén las tuyas en api.podcastindex.org)."
-                )
-            }
-
-            val epochSec = (System.currentTimeMillis() / 1000L).toString()
-            val authHash = sha1Hex(apiKey + apiSecret + epochSec)
-            val q = query.trim()
-            val url = if (q.isBlank()) {
-                "https://api.podcastindex.org/api/1.0/podcasts/trending?max=$limit&lang=es,en"
-            } else {
-                "https://api.podcastindex.org/api/1.0/search/byterm?q=${encode(q)}&max=$limit"
-            }
-
-            val req = Request.Builder()
-                .url(url)
-                .header("X-Auth-Key", apiKey)
-                .header("X-Auth-Date", epochSec)
-                .header("Authorization", authHash)
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Podcast Index HTTP ${resp.code}")
-                val body = resp.body?.string().orEmpty()
-                if (body.isBlank()) return@withContext emptyList()
-                val root = JSONObject(body)
-                val feeds = root.optJSONArray("feeds") ?: return@withContext emptyList()
-                val out = ArrayList<PodcastSearchResult>(feeds.length())
-                for (i in 0 until feeds.length()) {
-                    val obj = feeds.optJSONObject(i) ?: continue
-                    val feedUrl = obj.optString("url").trim()
-                    val title = obj.optString("title").trim()
-                    if (feedUrl.isBlank() || title.isBlank()) continue
-                    val artwork = obj.optString("artwork").ifBlank { obj.optString("image") }.trim()
-                    val author = obj.optString("author").ifBlank { obj.optString("ownerName") }.trim()
-                    out.add(
-                        PodcastSearchResult(
-                            feedUrl = feedUrl,
-                            title = title,
-                            author = author.ifBlank { "Podcasting 2.0" },
-                            artworkUrl = artwork,
-                            genre = "Podcast Index",
-                            trackCount = obj.optInt("episodeCount", 0),
-                            source = PodcastDirectorySource.PODCAST_INDEX
                         )
                     )
                 }
@@ -528,6 +465,98 @@ class OpenAudioApis {
         }
     }
 
+    // ==================== GITHUB ROLLING RELEASE CHECKER ====================
+
+    suspend fun checkLatestGitHubRelease(
+        owner: String = "daviddoc",
+        repo: String = "DOCListen",
+        currentVersionCode: Int
+    ): AppUpdateInfo = withContext(Dispatchers.IO) {
+        val tagUrl = "https://api.github.com/repos/$owner/$repo/releases/tags/latest"
+        val latestUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
+
+        fun fetchReleaseJson(url: String): Pair<Int, String> {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                return resp.code to resp.body?.string().orEmpty()
+            }
+        }
+
+        var (code, body) = fetchReleaseJson(tagUrl)
+        if (code == 404) {
+            val fallback = fetchReleaseJson(latestUrl)
+            code = fallback.first
+            body = fallback.second
+        }
+
+        when {
+            code == 404 -> throw IllegalStateException(
+                "Aún no hay ninguna Release publicada en GitHub (o el repositorio es privado)."
+            )
+            code !in 200..299 -> throw IllegalStateException("GitHub respondió HTTP $code.")
+            body.isBlank() -> throw IllegalStateException("Respuesta vacía de GitHub.")
+        }
+
+        val root = JSONObject(body)
+        val releaseTitle = root.optString("name").trim().ifBlank { "Última compilación" }
+        val releaseBody = root.optString("body").orEmpty()
+        val releasePageUrl = root.optString("html_url").trim()
+            .ifBlank { "https://github.com/$owner/$repo/releases/tag/latest" }
+
+        val versionCodeFromBody = Regex("VERSION_CODE\\s*:\\s*(\\d+)", RegexOption.IGNORE_CASE)
+            .find(releaseBody)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val versionCodeFromTitle = Regex("Build\\s*#?(\\d+)", RegexOption.IGNORE_CASE)
+            .find(releaseTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val latestVersionCode = versionCodeFromBody ?: versionCodeFromTitle ?: 0
+
+        val versionNameFromBody = Regex("VERSION_NAME\\s*:\\s*([^\\s]+)", RegexOption.IGNORE_CASE)
+            .find(releaseBody)?.groupValues?.getOrNull(1)?.trim()
+        val versionNameFromTitle = Regex("v(\\d+(?:\\.\\d+)*)", RegexOption.IGNORE_CASE)
+            .find(releaseTitle)?.groupValues?.getOrNull(1)?.trim()
+        val latestVersionName = versionNameFromBody
+            ?: versionNameFromTitle
+            ?: root.optString("tag_name").trim().ifBlank { "latest" }
+
+        val assets = root.optJSONArray("assets")
+        var apkDownloadUrl = ""
+        var assetUpdatedAt = ""
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val assetName = asset.optString("name").lowercase(Locale.ROOT)
+                if (assetName.endsWith(".apk")) {
+                    apkDownloadUrl = asset.optString("browser_download_url").trim()
+                    assetUpdatedAt = asset.optString("updated_at").trim()
+                    break
+                }
+            }
+        }
+        if (apkDownloadUrl.isBlank()) {
+            apkDownloadUrl = "https://github.com/$owner/$repo/releases/download/latest/DOCListen-latest.apk"
+        }
+
+        val buildTimeFromBody = Regex("BUILD_TIME\\s*:\\s*(.+)", RegexOption.IGNORE_CASE)
+            .find(releaseBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val publishedRaw = buildTimeFromBody
+            .ifBlank { assetUpdatedAt }
+            .ifBlank { root.optString("published_at").trim() }
+            .replace("T", " ")
+            .replace("Z", " UTC")
+
+        AppUpdateInfo(
+            latestVersionCode = latestVersionCode,
+            latestVersionName = latestVersionName,
+            releaseTitle = releaseTitle,
+            publishedAt = publishedRaw,
+            apkDownloadUrl = apkDownloadUrl,
+            releasePageUrl = releasePageUrl,
+            isUpdateAvailable = latestVersionCode > currentVersionCode
+        )
+    }
+
     private fun readStringOrArrayFirst(obj: JSONObject, key: String): String {
         val raw = obj.opt(key) ?: return ""
         return when (raw) {
@@ -546,11 +575,6 @@ class OpenAudioApis {
             1 -> parts[0]
             else -> 0.0
         }
-    }
-
-    private fun sha1Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")

@@ -25,7 +25,6 @@ enum class AudiobookSource {
 enum class PodcastDirectorySource(val label: String) {
     FYYD("fyyd"),
     GPODDER("gPodder"),
-    PODCAST_INDEX("Podcast Index"),
     APPLE("Apple")
 }
 
@@ -125,8 +124,27 @@ data class UserPreferences(
     val fullEpisodeTitles: Boolean = false,
     // Podcast audio export destination (empty = automatic Music/DOCListen folder)
     val podcastExportFolderUri: String = "",
-    val podcastExportFolderName: String = ""
+    val podcastExportFolderName: String = "",
+    // Optional .doctext directory for quick-insert tags (#), people (@) and snippets (/)
+    val doctextFolderUri: String = "",
+    val doctextFolderName: String = ""
 )
+
+data class DoctextSnippet(
+    val title: String,
+    val content: String
+)
+
+data class DoctextCatalog(
+    val tags: List<String> = emptyList(),
+    val people: List<String> = emptyList(),
+    val snippets: List<DoctextSnippet> = emptyList(),
+    val folderName: String = "",
+    val isLoaded: Boolean = false
+) {
+    val hasAnyItems: Boolean
+        get() = tags.isNotEmpty() || people.isNotEmpty() || snippets.isNotEmpty()
+}
 
 data class ChapterItem(
     val index: Int,
@@ -210,3 +228,21 @@ data class ListeningSummary(
     val audiobookSeconds: Long = 0L,
     val activeDays: Int = 0
 )
+
+data class AppUpdateInfo(
+    val latestVersionCode: Int,
+    val latestVersionName: String,
+    val releaseTitle: String,
+    val publishedAt: String,
+    val apkDownloadUrl: String,
+    val releasePageUrl: String,
+    val isUpdateAvailable: Boolean
+)
+
+sealed interface AppUpdateCheckState {
+    data object Idle : AppUpdateCheckState
+    data object Checking : AppUpdateCheckState
+    data class Result(val info: AppUpdateInfo) : AppUpdateCheckState
+    data class Error(val message: String, val fallbackUrl: String) : AppUpdateCheckState
+}
+

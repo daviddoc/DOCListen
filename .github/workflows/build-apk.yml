@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
@@ -59,9 +62,15 @@ jobs:
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from" || true
 
       - name: Build Debug APK
+        id: build_apk
         run: |
           VERSION_CODE=$((100 + ${{ github.run_number }}))
-          VERSION_NAME="1.1.${{ github.run_number }}"
+          VERSION_NAME="1.2.${{ github.run_number }}"
+          BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_utc=$BUILD_UTC" >> "$GITHUB_OUTPUT"
+
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
             ./gradlew :app:assembleDebug -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
@@ -69,10 +78,46 @@ jobs:
             gradle :app:assembleDebug -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --stacktrace
           fi
 
-      - name: Upload DOCListen APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: DOCListen-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 30
+          APK_SOURCE="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_SOURCE" ]; then
+            echo "No APK found in app/build/outputs/apk/debug" >&2
+            exit 1
+          fi
+          cp "$APK_SOURCE" DOCListen-latest.apk
+
+      - name: Publish rolling latest GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_CODE: ${{ steps.build_apk.outputs.version_code }}
+          VERSION_NAME: ${{ steps.build_apk.outputs.version_name }}
+          BUILD_UTC: ${{ steps.build_apk.outputs.build_utc }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          RELEASE_TITLE="DOCListen v${VERSION_NAME} (Build #${VERSION_CODE})"
+          RELEASE_NOTES=$(cat <<EOF
+          Compilación automática más reciente de DOCListen (rolling release: sustituye siempre a la anterior).
+
+          - VERSION_NAME: ${VERSION_NAME}
+          - VERSION_CODE: ${VERSION_CODE}
+          - BUILD_TIME: ${BUILD_UTC}
+          - COMMIT: ${SHORT_SHA}
+          EOF
+          )
+
+          # Force-move the single 'latest' tag to HEAD so old tags/releases never accumulate
+          git tag -f latest HEAD
+          git push -f origin refs/tags/latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+            gh release upload latest DOCListen-latest.apk --clobber
+          else
+            gh release create latest DOCListen-latest.apk \
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi

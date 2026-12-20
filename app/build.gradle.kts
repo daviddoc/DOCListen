@@ -1,4 +1,7 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +19,11 @@ android {
     applicationId = "com.aistudio.doclisten.kvrtxm"
     minSdk = 24
     targetSdk = 37
-    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
-    versionName = (project.findProperty("versionName") as String?) ?: "1.1"
+    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
+    versionName = (project.findProperty("versionName") as String?) ?: "1.2"
+    val buildTimestamp = ZonedDateTime.now(ZoneOffset.UTC)
+      .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'"))
+    buildConfigField("String", "BUILD_TIME", "\"$buildTimestamp\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

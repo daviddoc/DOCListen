@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.Context
 import com.example.data.local.DOCListenDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.remote.OpenAudioApis
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class DOCListenContainer(application: Application) {
+    val appContext: Context = application.applicationContext
     val database: DOCListenDatabase = DOCListenDatabase.getInstance(application)
     val preferences: PreferencesRepository = PreferencesRepository(application)
     val apis: OpenAudioApis = OpenAudioApis()

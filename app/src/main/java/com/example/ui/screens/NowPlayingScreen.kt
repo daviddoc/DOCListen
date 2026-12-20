@@ -92,9 +92,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.QueueItemEntity
 import com.example.data.model.ChapterItem
+import com.example.data.model.DoctextCatalog
 import com.example.data.model.MediaFormat
 import com.example.data.model.SleepTimerMode
 import com.example.data.model.UserPreferences
@@ -112,6 +118,7 @@ import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkTheme
 import com.example.player.PlaybackUiState
 import com.example.player.SleepTimerState
+import com.example.ui.components.DoctextNoteEditor
 import com.example.ui.components.InkMediaArtwork
 import com.example.ui.components.formatDurationMs
 import kotlin.math.roundToInt
@@ -122,6 +129,7 @@ fun NowPlayingScreen(
     playbackState: PlaybackUiState,
     sleepState: SleepTimerState,
     prefs: UserPreferences,
+    doctextCatalog: DoctextCatalog = DoctextCatalog(),
     bookmarks: List<BookmarkEntity>,
     queueItems: List<QueueItemEntity>,
     isCurrentEpisodeDownloaded: Boolean,
@@ -1019,13 +1027,13 @@ fun NowPlayingScreen(
         var bmTitle by remember(showBookmarkDialog, existingBm?.id, capturedNotePositionMs) {
             mutableStateOf(existingBm?.label.orEmpty())
         }
-        var bmNote by remember(showBookmarkDialog, existingBm?.id, capturedNotePositionMs) {
-            mutableStateOf(existingBm?.note.orEmpty())
+        var bmNoteValue by remember(showBookmarkDialog, existingBm?.id, capturedNotePositionMs) {
+            val initial = existingBm?.note.orEmpty()
+            mutableStateOf(TextFieldValue(text = initial, selection = TextRange(initial.length)))
         }
         val quickStudyTags = remember {
             listOf("Idea", "Definición", "Clave", "Duda", "Repasar", "Cita")
         }
-        val noteBoxShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
         InkDialog(
             title = if (existingBm != null) "Editar nota de estudio" else "Nueva nota de estudio",
             onDismissRequest = { closeNoteDialog(false) },
@@ -1035,129 +1043,116 @@ fun NowPlayingScreen(
                 val baseMs = existingBm?.positionMs ?: capturedNotePositionMs
                 val targetMs = parseTimestampToMs(timestampText) ?: baseMs
                 val finalTitle = bmTitle.trim().ifBlank { "Apunte ${formatDurationMs(targetMs)}" }
+                val finalNote = bmNoteValue.text.trim()
                 if (existingBm != null) {
                     onUpdateStudyNote(
                         existingBm.copy(
                             positionMs = targetMs,
                             label = finalTitle,
-                            note = bmNote.trim()
+                            note = finalNote
                         )
                     )
                     closeNoteDialog(false)
                 } else {
-                    onAddStudyNote(targetMs, finalTitle, bmNote.trim())
+                    onAddStudyNote(targetMs, finalTitle, finalNote)
                     closeNoteDialog(true)
                 }
             }
         ) {
-            Text(
-                text = "Se sincroniza en tiempo real y genera automáticamente su archivo transcript (.vtt). Exportable en .md, .vtt o ZIP con el audio.",
-                style = InkTheme.typography.caption,
-                color = colors.inkMuted
-            )
-            if (existingBm == null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                InkCompactTag(
-                    label = if (autoPauseWhileWriting) "Pausa al escribir: Sí" else "Pausa al escribir: No",
-                    selected = autoPauseWhileWriting,
-                    onClick = { autoPauseWhileWriting = !autoPauseWhileWriting },
-                    modifier = Modifier.testTag("study_note_autopause_toggle")
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "MINUTO Y SEGUNDO (MM:SS)",
-                style = InkTheme.typography.badge,
-                color = colors.inkSecondary
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                InkCompactTag(
-                    label = "-5s",
-                    selected = false,
-                    onClick = {
-                        val cur = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
-                        timestampText = formatDurationMs((cur - 5_000L).coerceAtLeast(0L))
-                    },
-                    modifier = Modifier.testTag("study_note_minus_5s")
-                )
-                InkSearchBar(
-                    query = timestampText,
-                    onQueryChange = { timestampText = it },
-                    placeholder = "MM:SS",
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("study_note_timestamp_input")
-                )
-                InkCompactTag(
-                    label = "+5s",
-                    selected = false,
-                    onClick = {
-                        val cur = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
-                        val maxDur = playbackState.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-                        timestampText = formatDurationMs((cur + 5_000L).coerceAtMost(maxDur))
-                    },
-                    modifier = Modifier.testTag("study_note_plus_5s")
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            // Quick 1-tap study tags
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(quickStudyTags) { tag ->
-                    val prefix = "[$tag]"
-                    val active = bmTitle.startsWith(prefix, ignoreCase = true)
-                    InkCompactTag(
-                        label = tag,
-                        selected = active,
-                        onClick = {
-                            bmTitle = if (active) {
-                                bmTitle.removePrefix(prefix).trimStart()
-                            } else {
-                                val stripped = bmTitle.replace(Regex("^\\[[^\\]]+]\\s*"), "")
-                                if (stripped.isBlank()) "$prefix " else "$prefix $stripped"
-                            }
-                        }
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            InkSearchBar(
-                query = bmTitle,
-                onQueryChange = { bmTitle = it },
-                placeholder = "Título o concepto clave",
-                modifier = Modifier.testTag("study_note_title_input")
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 96.dp)
-                    .clip(noteBoxShape)
-                    .background(colors.ink.copy(alpha = 0.05f), noteBoxShape)
-                    .border(InkTheme.spacing.strokeDefault, colors.hairline, noteBoxShape)
-                    .padding(12.dp)
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                if (bmNote.isEmpty()) {
-                    Text(
-                        text = "Escribe tu nota, resumen o cita de estudio...",
-                        style = InkTheme.typography.body,
-                        color = colors.inkMuted
+                Text(
+                    text = "Se sincroniza en tiempo real y genera automáticamente su archivo transcript (.vtt). Usa #, @ o / con tu carpeta .doctext.",
+                    style = InkTheme.typography.caption,
+                    color = colors.inkMuted
+                )
+                if (existingBm == null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    InkCompactTag(
+                        label = if (autoPauseWhileWriting) "Pausa al escribir: Sí" else "Pausa al escribir: No",
+                        selected = autoPauseWhileWriting,
+                        onClick = { autoPauseWhileWriting = !autoPauseWhileWriting },
+                        modifier = Modifier.testTag("study_note_autopause_toggle")
                     )
                 }
-                BasicTextField(
-                    value = bmNote,
-                    onValueChange = { bmNote = it },
-                    textStyle = InkTheme.typography.body.copy(color = colors.ink),
-                    cursorBrush = SolidColor(colors.ink),
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("study_note_body_input")
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "MINUTO Y SEGUNDO (MM:SS)",
+                    style = InkTheme.typography.badge,
+                    color = colors.inkSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    InkCompactTag(
+                        label = "-5s",
+                        selected = false,
+                        onClick = {
+                            val cur = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
+                            timestampText = formatDurationMs((cur - 5_000L).coerceAtLeast(0L))
+                        },
+                        modifier = Modifier.testTag("study_note_minus_5s")
+                    )
+                    InkSearchBar(
+                        query = timestampText,
+                        onQueryChange = { timestampText = it },
+                        placeholder = "MM:SS",
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("study_note_timestamp_input")
+                    )
+                    InkCompactTag(
+                        label = "+5s",
+                        selected = false,
+                        onClick = {
+                            val cur = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
+                            val maxDur = playbackState.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                            timestampText = formatDurationMs((cur + 5_000L).coerceAtMost(maxDur))
+                        },
+                        modifier = Modifier.testTag("study_note_plus_5s")
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                // Quick 1-tap study tags
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(quickStudyTags) { tag ->
+                        val prefix = "[$tag]"
+                        val active = bmTitle.startsWith(prefix, ignoreCase = true)
+                        InkCompactTag(
+                            label = tag,
+                            selected = active,
+                            onClick = {
+                                bmTitle = if (active) {
+                                    bmTitle.removePrefix(prefix).trimStart()
+                                } else {
+                                    val stripped = bmTitle.replace(Regex("^\\[[^\\]]+]\\s*"), "")
+                                    if (stripped.isBlank()) "$prefix " else "$prefix $stripped"
+                                }
+                            }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                InkSearchBar(
+                    query = bmTitle,
+                    onQueryChange = { bmTitle = it },
+                    placeholder = "Título o concepto clave",
+                    modifier = Modifier.testTag("study_note_title_input")
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                DoctextNoteEditor(
+                    value = bmNoteValue,
+                    onValueChange = { bmNoteValue = it },
+                    catalog = doctextCatalog,
+                    placeholder = "Escribe tu nota (# etiqueta, @ persona, / snippet)...",
+                    inputTestTag = "study_note_body_input"
                 )
             }
         }

@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Text
@@ -33,13 +36,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.BookmarkEntity
+import com.example.data.model.AppUpdateCheckState
 import com.example.data.model.BackgroundSyncInterval
+import com.example.data.model.DoctextCatalog
 import com.example.data.model.InboxSwipeAction
 import com.example.data.model.InkFontChoice
 import com.example.data.model.ListeningSummary
@@ -55,13 +61,16 @@ import com.example.designsystem.InkDialog
 import com.example.designsystem.InkFilterChip
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkListRow
+import com.example.designsystem.InkOutlinedButton
 import com.example.designsystem.InkPageHeader
+import com.example.designsystem.InkPrimaryButton
 import com.example.designsystem.InkScreenScaffold
 import com.example.designsystem.InkSearchBar
 import com.example.designsystem.InkSectionHeader
 import com.example.designsystem.InkShapeStyle
 import com.example.designsystem.InkSwitchRow
 import com.example.designsystem.InkTheme
+import com.example.ui.components.DoctextNoteEditor
 import com.example.ui.components.InkProgressBar
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatSecondsHuman
@@ -69,6 +78,7 @@ import com.example.ui.components.formatSecondsHuman
 @Composable
 fun SettingsAndStatsScreen(
     prefs: UserPreferences,
+    doctextCatalog: DoctextCatalog = DoctextCatalog(),
     summary: ListeningSummary,
     bookmarks: List<BookmarkEntity>,
     onBack: () -> Unit,
@@ -96,6 +106,9 @@ fun SettingsAndStatsScreen(
     onSetFormatSkipSilence: (MediaFormat, Boolean) -> Unit,
     onSetFormatVoiceBoost: (MediaFormat, Boolean) -> Unit,
     onSetFullEpisodeTitles: (Boolean) -> Unit,
+    onPickDoctextFolder: () -> Unit = {},
+    onReloadDoctextFolder: () -> Unit = {},
+    onClearDoctextFolder: () -> Unit = {},
     onPickExportFolder: () -> Unit,
     onResetExportFolder: () -> Unit,
     onImportOpml: () -> Unit,
@@ -104,7 +117,10 @@ fun SettingsAndStatsScreen(
     onImportJsonBackup: () -> Unit,
     onOpenBookmark: (BookmarkEntity) -> Unit = {},
     onUpdateBookmark: (BookmarkEntity) -> Unit = {},
-    onDeleteBookmark: (Long) -> Unit
+    onDeleteBookmark: (Long) -> Unit,
+    appUpdateState: AppUpdateCheckState = AppUpdateCheckState.Idle,
+    onCheckAppUpdate: () -> Unit = {},
+    onOpenExternalUrl: (String) -> Unit = {}
 ) {
     val spacing = InkTheme.spacing
     val colors = InkTheme.colors
@@ -593,6 +609,48 @@ fun SettingsAndStatsScreen(
                 }
             }
 
+            // .doctext Quick-Insert Catalog Directory (# etiquetas, @ personas, / snippets)
+            item { InkSectionHeader(title = "Notas rápidas (.doctext)") }
+            item {
+                val hasDoctextFolder = prefs.doctextFolderUri.isNotBlank()
+                val doctextFolderLabel = prefs.doctextFolderName.ifBlank { ".doctext" }
+                val doctextSubtitle = when {
+                    !hasDoctextFolder ->
+                        "Sin configurar — elige tu carpeta .doctext para insertar # etiquetas, @ personas y / snippets"
+                    doctextCatalog.hasAnyItems ->
+                        "$doctextFolderLabel · ${doctextCatalog.tags.size} #etiquetas · ${doctextCatalog.people.size} @personas · ${doctextCatalog.snippets.size} /snippets"
+                    else ->
+                        "$doctextFolderLabel · No se detectaron etiquetas.md, personas.md o snippets.md"
+                }
+                InkListRow(
+                    title = "Directorio .doctext",
+                    subtitle = doctextSubtitle,
+                    leadingIcon = Icons.Rounded.FolderOpen,
+                    onClick = onPickDoctextFolder,
+                    modifier = Modifier.testTag("settings_doctext_folder"),
+                    trailing = if (hasDoctextFolder) {
+                        {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                InkIconButton(
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = "Recargar archivos .doctext",
+                                    bordered = false,
+                                    onClick = onReloadDoctextFolder,
+                                    modifier = Modifier.testTag("settings_doctext_reload")
+                                )
+                                InkIconButton(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Desvincular carpeta .doctext",
+                                    bordered = false,
+                                    onClick = onClearDoctextFolder,
+                                    modifier = Modifier.testTag("settings_doctext_clear")
+                                )
+                            }
+                        }
+                    } else null
+                )
+            }
+
             // OPML, Audio Export Folder & Manual Local JSON Backup
             item { InkSectionHeader(title = "Exportación de audio y respaldo local") }
             item {
@@ -707,6 +765,176 @@ fun SettingsAndStatsScreen(
                     }
                 }
             }
+
+            // Exact App Version, Build Info & GitHub Rolling Release Updater
+            item { InkSectionHeader(title = "Acerca de DOCListen") }
+            item {
+                InkCard(
+                    modifier = Modifier
+                        .padding(horizontal = spacing.screenHorizontal)
+                        .testTag("settings_build_info_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "DOCListen v${BuildConfig.VERSION_NAME}",
+                            style = InkTheme.typography.title.copy(fontWeight = FontWeight.Bold),
+                            color = colors.ink
+                        )
+                        InkBadge(
+                            text = "BUILD #${BuildConfig.VERSION_CODE}",
+                            inverted = true
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Compilación: ${BuildConfig.BUILD_TIME} · ${BuildConfig.BUILD_TYPE}",
+                        style = InkTheme.typography.caption,
+                        color = colors.inkSecondary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "ID: ${BuildConfig.APPLICATION_ID}",
+                        style = InkTheme.typography.caption,
+                        color = colors.inkMuted
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    InkDashedDivider()
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    when (val upd = appUpdateState) {
+                        AppUpdateCheckState.Idle -> {
+                            Text(
+                                text = "Actualizaciones desde GitHub Releases (daviddoc/DOCListen).",
+                                style = InkTheme.typography.caption,
+                                color = colors.inkSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            InkOutlinedButton(
+                                text = "Comprobar actualización",
+                                onClick = onCheckAppUpdate,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_check_update_btn")
+                            )
+                        }
+
+                        AppUpdateCheckState.Checking -> {
+                            Text(
+                                text = "Consultando última compilación en GitHub...",
+                                style = InkTheme.typography.body,
+                                color = colors.inkSecondary
+                            )
+                        }
+
+                        is AppUpdateCheckState.Result -> {
+                            val info = upd.info
+                            if (info.isUpdateAvailable) {
+                                Text(
+                                    text = "Nueva compilación disponible: v${info.latestVersionName} (Build #${info.latestVersionCode})",
+                                    style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink
+                                )
+                                if (info.publishedAt.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Publicada: ${info.publishedAt}",
+                                        style = InkTheme.typography.caption,
+                                        color = colors.inkMuted
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    InkPrimaryButton(
+                                        text = "Descargar APK",
+                                        onClick = { onOpenExternalUrl(info.apkDownloadUrl) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_download_apk_btn")
+                                    )
+                                    InkOutlinedButton(
+                                        text = "Ver Release",
+                                        onClick = { onOpenExternalUrl(info.releasePageUrl) },
+                                        modifier = Modifier.testTag("settings_open_release_btn")
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (info.latestVersionCode > 0) {
+                                        "Estás al día · Última en GitHub: v${info.latestVersionName} (Build #${info.latestVersionCode})"
+                                    } else {
+                                        "Release detectada: ${info.releaseTitle}"
+                                    },
+                                    style = InkTheme.typography.body,
+                                    color = colors.ink
+                                )
+                                if (info.publishedAt.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Publicada: ${info.publishedAt}",
+                                        style = InkTheme.typography.caption,
+                                        color = colors.inkMuted
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    InkOutlinedButton(
+                                        text = "Comprobar",
+                                        onClick = onCheckAppUpdate,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_check_update_btn")
+                                    )
+                                    InkOutlinedButton(
+                                        text = "Descargar APK",
+                                        onClick = { onOpenExternalUrl(info.apkDownloadUrl) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_download_apk_btn")
+                                    )
+                                }
+                            }
+                        }
+
+                        is AppUpdateCheckState.Error -> {
+                            Text(
+                                text = upd.message,
+                                style = InkTheme.typography.caption,
+                                color = colors.inkSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                InkOutlinedButton(
+                                    text = "Reintentar",
+                                    onClick = onCheckAppUpdate,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_check_update_btn")
+                                )
+                                InkOutlinedButton(
+                                    text = "Abrir GitHub",
+                                    onClick = { onOpenExternalUrl(upd.fallbackUrl) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_open_release_btn")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -714,8 +942,9 @@ fun SettingsAndStatsScreen(
     if (editBm != null) {
         var timestampText by remember(editBm.id) { mutableStateOf(formatDurationMs(editBm.positionMs)) }
         var titleText by remember(editBm.id) { mutableStateOf(editBm.label) }
-        var noteText by remember(editBm.id) { mutableStateOf(editBm.note) }
-        val noteBoxShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
+        var noteValue by remember(editBm.id) {
+            mutableStateOf(TextFieldValue(text = editBm.note, selection = TextRange(editBm.note.length)))
+        }
         InkDialog(
             title = "Editar nota de estudio",
             onDismissRequest = { editingNotebookBookmark = null },
@@ -728,54 +957,42 @@ fun SettingsAndStatsScreen(
                     editBm.copy(
                         positionMs = targetMs,
                         label = finalTitle,
-                        note = noteText.trim()
+                        note = noteValue.text.trim()
                     )
                 )
                 editingNotebookBookmark = null
             }
         ) {
-            Text(
-                text = editBm.itemTitle,
-                style = InkTheme.typography.caption,
-                color = colors.inkMuted
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            InkSearchBar(
-                query = timestampText,
-                onQueryChange = { timestampText = it },
-                placeholder = "MM:SS o HH:MM:SS"
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            InkSearchBar(
-                query = titleText,
-                onQueryChange = { titleText = it },
-                placeholder = "Título o concepto clave"
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 96.dp)
-                    .clip(noteBoxShape)
-                    .background(colors.ink.copy(alpha = 0.05f), noteBoxShape)
-                    .border(InkTheme.spacing.strokeDefault, colors.hairline, noteBoxShape)
-                    .padding(12.dp)
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                if (noteText.isEmpty()) {
-                    Text(
-                        text = "Escribe tu nota de estudio...",
-                        style = InkTheme.typography.body,
-                        color = colors.inkMuted
-                    )
-                }
-                BasicTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    textStyle = InkTheme.typography.body.copy(color = colors.ink),
-                    cursorBrush = SolidColor(colors.ink),
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = editBm.itemTitle,
+                    style = InkTheme.typography.caption,
+                    color = colors.inkMuted
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                InkSearchBar(
+                    query = timestampText,
+                    onQueryChange = { timestampText = it },
+                    placeholder = "MM:SS o HH:MM:SS"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                InkSearchBar(
+                    query = titleText,
+                    onQueryChange = { titleText = it },
+                    placeholder = "Título o concepto clave"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                DoctextNoteEditor(
+                    value = noteValue,
+                    onValueChange = { noteValue = it },
+                    catalog = doctextCatalog,
+                    placeholder = "Escribe tu nota (# etiqueta, @ persona, / snippet)...",
+                    inputTestTag = "settings_edit_note_body_input"
                 )
             }
         }

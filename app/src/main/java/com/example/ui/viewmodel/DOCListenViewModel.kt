@@ -4,16 +4,20 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.DOCListenContainer
 import com.example.data.local.AudiobookChapterEntity
 import com.example.data.local.AudiobookEntity
 import com.example.data.local.BookmarkEntity
+import com.example.data.local.DoctextParser
 import com.example.data.local.EpisodeEntity
 import com.example.data.local.PodcastEntity
 import com.example.data.local.QueueItemEntity
 import com.example.data.local.RadioStationEntity
+import com.example.data.model.AppUpdateCheckState
 import com.example.data.model.AudiobookCatalogSource
 import com.example.data.model.BackgroundSyncInterval
+import com.example.data.model.DoctextCatalog
 import com.example.data.model.InboxSwipeAction
 import com.example.data.model.InkFontChoice
 import com.example.data.model.LibriVoxBookPreview
@@ -38,6 +42,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -149,11 +155,34 @@ class DOCListenViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _doctextCatalog = MutableStateFlow(DoctextCatalog())
+    val doctextCatalog: StateFlow<DoctextCatalog> = _doctextCatalog.asStateFlow()
+
+    private val _appUpdateState = MutableStateFlow<AppUpdateCheckState>(AppUpdateCheckState.Idle)
+    val appUpdateState: StateFlow<AppUpdateCheckState> = _appUpdateState.asStateFlow()
+
     init {
         loadSpainRadios()
         loadTopRadios()
         searchPodcasts("", PodcastDirectorySource.FYYD)
         loadLibriVoxCatalog("", AudiobookCatalogSource.ARCHIVE_ES)
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow
+                .map { it.doctextFolderUri to it.doctextFolderName }
+                .distinctUntilChanged()
+                .collect { (uriStr, folderName) ->
+                    if (uriStr.isBlank()) {
+                        _doctextCatalog.value = DoctextCatalog()
+                    } else {
+                        val loaded = DoctextParser.loadCatalog(
+                            context = container.appContext,
+                            treeUri = Uri.parse(uriStr),
+                            fallbackFolderName = folderName
+                        )
+                        _doctextCatalog.value = loaded
+                    }
+                }
+        }
     }
 
     fun clearStatusBanner() {
@@ -804,6 +833,77 @@ class DOCListenViewModel(
     fun clearPodcastExportFolder() = viewModelScope.launch {
         prefsRepo.setPodcastExportFolder("", "")
         showStatus("Exportación restablecida a Música/DOCListen")
+    }
+
+    // --- .doctext Quick-Insert Catalog (# etiquetas, @ personas, / snippets) ---
+    fun setDoctextFolder(treeUri: Uri, displayName: String) = viewModelScope.launch {
+        prefsRepo.setDoctextFolder(treeUri.toString(), displayName)
+        val loaded = DoctextParser.loadCatalog(
+            context = container.appContext,
+            treeUri = treeUri,
+            fallbackFolderName = displayName
+        )
+        _doctextCatalog.value = loaded
+        if (loaded.hasAnyItems) {
+            showStatus(
+                "Carpeta .doctext cargada: ${loaded.tags.size} etiquetas · ${loaded.people.size} personas · ${loaded.snippets.size} snippets"
+            )
+        } else {
+            showStatus(
+                "Carpeta seleccionada (${loaded.folderName}), pero no se encontraron etiquetas.md, personas.md ni snippets.md"
+            )
+        }
+    }
+
+    fun reloadDoctextCatalog() = viewModelScope.launch {
+        val uriStr = preferences.value.doctextFolderUri
+        if (uriStr.isBlank()) {
+            showStatus("Selecciona primero tu carpeta .doctext")
+            return@launch
+        }
+        val loaded = DoctextParser.loadCatalog(
+            context = container.appContext,
+            treeUri = Uri.parse(uriStr),
+            fallbackFolderName = preferences.value.doctextFolderName
+        )
+        _doctextCatalog.value = loaded
+        showStatus(
+            "Actualizado: ${loaded.tags.size} etiquetas · ${loaded.people.size} personas · ${loaded.snippets.size} snippets"
+        )
+    }
+
+    fun clearDoctextFolder() = viewModelScope.launch {
+        prefsRepo.setDoctextFolder("", "")
+        _doctextCatalog.value = DoctextCatalog()
+        showStatus("Carpeta .doctext desvinculada")
+    }
+
+    // --- GitHub Rolling Release Update Check ---
+    fun checkForAppUpdate() {
+        viewModelScope.launch {
+            _appUpdateState.value = AppUpdateCheckState.Checking
+            runCatching {
+                container.apis.checkLatestGitHubRelease(
+                    owner = "daviddoc",
+                    repo = "DOCListen",
+                    currentVersionCode = BuildConfig.VERSION_CODE
+                )
+            }.onSuccess { info ->
+                _appUpdateState.value = AppUpdateCheckState.Result(info)
+                if (info.isUpdateAvailable) {
+                    showStatus("Nueva compilación disponible: v${info.latestVersionName} (Build #${info.latestVersionCode})")
+                } else {
+                    showStatus("Tienes la última compilación instalada (Build #${BuildConfig.VERSION_CODE})")
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "No se pudo consultar GitHub Releases"
+                _appUpdateState.value = AppUpdateCheckState.Error(
+                    message = msg,
+                    fallbackUrl = "https://github.com/daviddoc/DOCListen/releases/latest"
+                )
+                showStatus(msg)
+            }
+        }
     }
 
     fun exportEpisodeAuto(episode: EpisodeEntity) {

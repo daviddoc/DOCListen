@@ -60,6 +60,8 @@ class PreferencesRepository(private val context: Context) {
         val FULL_EPISODE_TITLES = booleanPreferencesKey("full_episode_titles")
         val EXPORT_FOLDER_URI = stringPreferencesKey("podcast_export_folder_uri")
         val EXPORT_FOLDER_NAME = stringPreferencesKey("podcast_export_folder_name")
+        val DOCTEXT_FOLDER_URI = stringPreferencesKey("doctext_folder_uri")
+        val DOCTEXT_FOLDER_NAME = stringPreferencesKey("doctext_folder_name")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.docListenDataStore.data.map { prefs ->
@@ -100,7 +102,9 @@ class PreferencesRepository(private val context: Context) {
             inboxSwipeLeftAction = prefs[Keys.INBOX_SWIPE_LEFT]?.let { runCatching { InboxSwipeAction.valueOf(it) }.getOrNull() } ?: InboxSwipeAction.ARCHIVE,
             fullEpisodeTitles = prefs[Keys.FULL_EPISODE_TITLES] ?: false,
             podcastExportFolderUri = prefs[Keys.EXPORT_FOLDER_URI] ?: "",
-            podcastExportFolderName = prefs[Keys.EXPORT_FOLDER_NAME] ?: ""
+            podcastExportFolderName = prefs[Keys.EXPORT_FOLDER_NAME] ?: "",
+            doctextFolderUri = prefs[Keys.DOCTEXT_FOLDER_URI] ?: "",
+            doctextFolderName = prefs[Keys.DOCTEXT_FOLDER_NAME] ?: ""
         )
     }
 
@@ -240,6 +244,13 @@ class PreferencesRepository(private val context: Context) {
         context.docListenDataStore.edit {
             it[Keys.EXPORT_FOLDER_URI] = uri
             it[Keys.EXPORT_FOLDER_NAME] = displayName
+        }
+    }
+
+    suspend fun setDoctextFolder(uri: String, displayName: String) {
+        context.docListenDataStore.edit {
+            it[Keys.DOCTEXT_FOLDER_URI] = uri
+            it[Keys.DOCTEXT_FOLDER_NAME] = displayName
         }
     }
 }

@@ -232,6 +232,8 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
     val opmlCandidates by vm.opmlImportCandidates.collectAsStateWithLifecycle()
     val isBusy by vm.isBusy.collectAsStateWithLifecycle()
+    val doctextCatalog by vm.doctextCatalog.collectAsStateWithLifecycle()
+    val appUpdateState by vm.appUpdateState.collectAsStateWithLifecycle()
 
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showAddPodcastRssDialog by rememberSaveable { mutableStateOf(false) }
@@ -359,6 +361,23 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
         } else {
             pendingExportAfterFolderPick = null
             pendingStudyBundleFolderPick = false
+        }
+    }
+
+    val doctextFolderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val folderName = DocumentFile.fromTreeUri(context, uri)?.name
+                ?.takeIf { it.isNotBlank() }
+                ?: ".doctext"
+            vm.setDoctextFolder(uri, folderName)
         }
     }
 
@@ -686,6 +705,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             composable(ROUTE_SETTINGS) {
                                 SettingsAndStatsScreen(
                                     prefs = prefs,
+                                    doctextCatalog = doctextCatalog,
                                     summary = summary,
                                     bookmarks = allBookmarks,
                                     onBack = { navController.popBackStack() },
@@ -713,6 +733,9 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onSetFormatSkipSilence = { format, en -> vm.setSkipSilenceForFormat(format, en) },
                                     onSetFormatVoiceBoost = { format, en -> vm.setVoiceBoostForFormat(format, en) },
                                     onSetFullEpisodeTitles = { vm.setFullEpisodeTitles(it) },
+                                    onPickDoctextFolder = { doctextFolderPickerLauncher.launch(null) },
+                                    onReloadDoctextFolder = { vm.reloadDoctextCatalog() },
+                                    onClearDoctextFolder = { vm.clearDoctextFolder() },
                                     onPickExportFolder = {
                                         pendingExportAfterFolderPick = null
                                         exportFolderPickerLauncher.launch(null)
@@ -729,7 +752,20 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                         }
                                     },
                                     onUpdateBookmark = { vm.updateStudyNote(it) },
-                                    onDeleteBookmark = { vm.deleteBookmark(it) }
+                                    onDeleteBookmark = { vm.deleteBookmark(it) },
+                                    appUpdateState = appUpdateState,
+                                    onCheckAppUpdate = { vm.checkForAppUpdate() },
+                                    onOpenExternalUrl = { url ->
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        }.onFailure {
+                                            vm.showStatus("No se pudo abrir el enlace de descarga")
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -762,6 +798,7 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 playbackState = playbackState,
                 sleepState = sleepTimerState,
                 prefs = prefs,
+                doctextCatalog = doctextCatalog,
                 bookmarks = itemBookmarks,
                 queueItems = queueItems,
                 isCurrentEpisodeDownloaded = isEpisodeDownloaded,
