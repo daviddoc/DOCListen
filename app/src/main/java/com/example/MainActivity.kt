@@ -47,7 +47,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -228,6 +230,8 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
     var showAddPodcastRssDialog by rememberSaveable { mutableStateOf(false) }
     var episodeToExport by remember { mutableStateOf<EpisodeEntity?>(null) }
     var pendingExportAfterFolderPick by remember { mutableStateOf<EpisodeEntity?>(null) }
+    var showStudyBundleExportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingStudyBundleFolderPick by remember { mutableStateOf(false) }
 
     // Auto-dismiss editorial status banner (longer window when Undo is available)
     LaunchedEffect(statusBanner) {
@@ -291,6 +295,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
         if (uri != null) vm.importJsonBackup(uri)
     }
 
+    val studyMarkdownExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri != null) vm.exportCurrentStudyNotesMarkdown(uri)
+    }
+
     val exportFolderPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -309,9 +319,13 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
             if (queuedEpisode != null) {
                 pendingExportAfterFolderPick = null
                 vm.exportEpisodeToCustomFolder(queuedEpisode, uri)
+            } else if (pendingStudyBundleFolderPick) {
+                pendingStudyBundleFolderPick = false
+                vm.exportCurrentStudyBundleToFolder(uri)
             }
         } else {
             pendingExportAfterFolderPick = null
+            pendingStudyBundleFolderPick = false
         }
     }
 
@@ -510,7 +524,15 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onDeleteDownload = { vm.deleteEpisodeDownload(it) },
                                     onExportEpisode = { episodeToExport = it },
                                     onToggleEpisodePlayed = { ep -> vm.markEpisodePlayed(ep.guid, !ep.isPlayed) },
-                                    onArchiveInbox = { vm.archiveInboxEpisode(it) }
+                                    onArchiveInbox = { vm.archiveInboxEpisode(it) },
+                                    onMarkInboxPlayed = { vm.markInboxEpisodePlayed(it) },
+                                    onBatchMarkPlayed = { guids, played, fromInbox ->
+                                        vm.batchMarkEpisodesPlayed(guids, played, fromInbox)
+                                    },
+                                    onBatchArchive = { vm.batchArchiveInboxEpisodes(it) },
+                                    onBatchEnqueue = { vm.batchEnqueueEpisodes(it) },
+                                    onBatchDownload = { vm.batchDownloadEpisodes(it) },
+                                    onBatchDeleteDownloads = { vm.batchDeleteEpisodeDownloads(it) }
                                 )
                             }
 
@@ -551,6 +573,12 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                                     onDeleteDownload = { vm.deleteEpisodeDownload(it) },
                                     onExportEpisode = { episodeToExport = it },
                                     onToggleEpisodePlayed = { ep -> vm.markEpisodePlayed(ep.guid, !ep.isPlayed) },
+                                    onBatchMarkPlayed = { guids, played ->
+                                        vm.batchMarkEpisodesPlayed(guids, played, false)
+                                    },
+                                    onBatchEnqueue = { vm.batchEnqueueEpisodes(it) },
+                                    onBatchDownload = { vm.batchDownloadEpisodes(it) },
+                                    onBatchDeleteDownloads = { vm.batchDeleteEpisodeDownloads(it) },
                                     onUpdateSettings = { sp, skip, autoDl, autoQ ->
                                         vm.updatePodcastSettings(feedUrl, sp, skip, autoDl, autoQ)
                                     },
@@ -718,7 +746,17 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                 onCancelSleep = { vm.engine.sleepTimer.cancel() },
                 onSelectChapter = { vm.engine.selectChapter(it) },
                 onAddBookmark = { label, note -> vm.addCurrentBookmark(label, note) },
+                onAddStudyNote = { posMs, label, note -> vm.addStudyNoteAt(posMs, label, note) },
                 onDeleteBookmark = { vm.deleteBookmark(it) },
+                onExportStudyNotesMd = {
+                    val safeTitle = (playbackState.currentItem?.title ?: "notas")
+                        .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"), "_")
+                        .trim()
+                        .take(48)
+                        .ifBlank { "notas" }
+                    studyMarkdownExportLauncher.launch("${safeTitle}_notas.md")
+                },
+                onExportStudyBundle = { showStudyBundleExportDialog = true },
                 onPlayQueueItem = { vm.playQueueItem(it) },
                 onCancelAutoNext = { vm.engine.cancelAutoNext() },
                 onPlayAutoNextNow = { vm.engine.playPendingAutoNextNow() }
@@ -925,6 +963,100 @@ private fun DOCListenAppScaffold(vm: DOCListenViewModel) {
                             .testTag("export_audio_pick_folder_btn")
                     )
                 }
+            }
+        }
+
+        // Study Bundle Export Dialog (Audio + Timestamped Markdown .md side-by-side for Podcasts & Audiobooks)
+        val currentStudyItem = playbackState.currentItem
+        if (showStudyBundleExportDialog && currentStudyItem != null) {
+            val savedFolderUri = prefs.podcastExportFolderUri
+            val savedFolderName = prefs.podcastExportFolderName.ifBlank { "Carpeta elegida" }
+            InkDialog(
+                title = "Exportar audio y notas (.md)",
+                onDismissRequest = { showStudyBundleExportDialog = false },
+                dismissText = "Cerrar"
+            ) {
+                Text(
+                    text = currentStudyItem.title,
+                    style = InkTheme.typography.body,
+                    maxLines = 2
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Exporta el archivo de audio junto con un archivo Markdown (.md) que incluye cada nota con su minuto y segundo [MM:SS] y la transcripción si existe.",
+                    style = InkTheme.typography.caption,
+                    color = InkTheme.colors.inkMuted
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                InkPrimaryButton(
+                    text = "Audio + .md (Descargas/DOCListen)",
+                    icon = Icons.Rounded.IosShare,
+                    onClick = {
+                        showStudyBundleExportDialog = false
+                        vm.exportCurrentStudyBundleAuto()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_study_bundle_auto_btn")
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                if (savedFolderUri.isNotBlank()) {
+                    InkOutlinedButton(
+                        text = "Audio + .md en $savedFolderName",
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = {
+                            showStudyBundleExportDialog = false
+                            vm.exportCurrentStudyBundleToFolder(Uri.parse(savedFolderUri))
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_study_bundle_saved_folder_btn")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    InkOutlinedButton(
+                        text = "Elegir otra carpeta (Audio + .md)...",
+                        onClick = {
+                            pendingExportAfterFolderPick = null
+                            pendingStudyBundleFolderPick = true
+                            showStudyBundleExportDialog = false
+                            exportFolderPickerLauncher.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_study_bundle_change_folder_btn")
+                    )
+                } else {
+                    InkOutlinedButton(
+                        text = "Elegir carpeta (Audio + .md)...",
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = {
+                            pendingExportAfterFolderPick = null
+                            pendingStudyBundleFolderPick = true
+                            showStudyBundleExportDialog = false
+                            exportFolderPickerLauncher.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_study_bundle_pick_folder_btn")
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                InkOutlinedButton(
+                    text = "Solo notas Markdown (.md)...",
+                    icon = Icons.Rounded.Description,
+                    onClick = {
+                        showStudyBundleExportDialog = false
+                        val safeTitle = currentStudyItem.title
+                            .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"), "_")
+                            .trim()
+                            .take(48)
+                            .ifBlank { "notas" }
+                        studyMarkdownExportLauncher.launch("${safeTitle}_notas.md")
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_study_md_only_btn")
+                )
             }
         }
     }

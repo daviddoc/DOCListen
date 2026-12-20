@@ -515,7 +515,7 @@ fun SettingsAndStatsScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            listOf(InboxSwipeAction.QUEUE, InboxSwipeAction.DOWNLOAD),
+                            listOf(InboxSwipeAction.QUEUE, InboxSwipeAction.MARK_PLAYED, InboxSwipeAction.DOWNLOAD),
                             listOf(InboxSwipeAction.ARCHIVE, InboxSwipeAction.NONE)
                         ).forEach { row ->
                             Row(
@@ -543,7 +543,7 @@ fun SettingsAndStatsScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            listOf(InboxSwipeAction.ARCHIVE, InboxSwipeAction.QUEUE),
+                            listOf(InboxSwipeAction.ARCHIVE, InboxSwipeAction.MARK_PLAYED, InboxSwipeAction.QUEUE),
                             listOf(InboxSwipeAction.DOWNLOAD, InboxSwipeAction.NONE)
                         ).forEach { row ->
                             Row(

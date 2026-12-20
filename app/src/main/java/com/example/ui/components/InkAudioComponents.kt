@@ -314,17 +314,11 @@ fun InkMiniPlayer(
             .clickable(onClick = onExpand)
             .testTag("mini_player_bar")
     ) {
-        // Inverted progress bar along the top edge of the dock
-        InkProgressBar(
-            progress = progress,
-            height = 3.dp,
-            inverted = true
-        )
         // Subtle drag affordance pill (swipe up to expand, swipe down to close)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 5.dp),
+                .padding(top = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
@@ -337,7 +331,12 @@ fun InkMiniPlayer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 9.dp),
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 5.dp,
+                    bottom = if (item.format != MediaFormat.RADIO) 6.dp else 9.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             InkMediaArtwork(
@@ -443,6 +442,14 @@ fun InkMiniPlayer(
                     )
                 }
             }
+        }
+        if (item.format != MediaFormat.RADIO) {
+            InkProgressBar(
+                progress = progress,
+                height = 3.dp,
+                inverted = true,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)
+            )
         }
     }
 }

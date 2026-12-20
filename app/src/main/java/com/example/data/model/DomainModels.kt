@@ -79,6 +79,7 @@ enum class BackgroundSyncInterval(val hours: Long, val label: String) {
 enum class InboxSwipeAction(val label: String) {
     QUEUE("Encolar"),
     ARCHIVE("Archivar"),
+    MARK_PLAYED("Escuchado"),
     DOWNLOAD("Descargar"),
     NONE("Desactivado")
 }

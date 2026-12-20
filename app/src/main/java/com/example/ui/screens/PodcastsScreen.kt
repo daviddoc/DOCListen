@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,7 +31,10 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -60,8 +67,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -134,7 +143,13 @@ fun PodcastsScreen(
     onDeleteDownload: (String) -> Unit,
     onExportEpisode: (EpisodeEntity) -> Unit,
     onToggleEpisodePlayed: (EpisodeEntity) -> Unit,
+    onMarkInboxPlayed: (String) -> Unit,
     onArchiveInbox: (String) -> Unit,
+    onBatchMarkPlayed: (List<String>, Boolean, Boolean) -> Unit,
+    onBatchArchive: (List<String>) -> Unit,
+    onBatchEnqueue: (List<EpisodeEntity>) -> Unit,
+    onBatchDownload: (List<EpisodeEntity>) -> Unit,
+    onBatchDeleteDownloads: (List<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = InkTheme.colors
@@ -158,6 +173,21 @@ fun PodcastsScreen(
     }
 
     var searchQuery by remember { mutableStateOf("") }
+    var selectedGuids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selectionMode = selectedGuids.isNotEmpty()
+
+    LaunchedEffect(pagerState.currentPage) {
+        selectedGuids = emptySet()
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectedGuids = emptySet()
+    }
+
+    val toggleSelect: (String) -> Unit = { guid ->
+        selectedGuids = if (guid in selectedGuids) selectedGuids - guid else selectedGuids + guid
+    }
+
     val subscribedUrls = remember(subscriptions) { subscriptions.map { it.feedUrl }.toSet() }
 
     val tabLabels = remember(inboxEpisodes.size, subscriptions.size, downloadedEpisodes.size) {
@@ -189,8 +219,10 @@ fun PodcastsScreen(
             }
         )
 
+        // Only the tab bar scrolls horizontally; body swipe is disabled so episode swipe gestures never conflict
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = false,
             beyondViewportPageCount = 1,
             modifier = Modifier
                 .weight(1f)
@@ -199,160 +231,217 @@ fun PodcastsScreen(
             when (PodcastTabMode.entries[page]) {
                 PodcastTabMode.INBOX -> {
                     val inboxPullState = rememberPullToRefreshState()
-                    PullToRefreshBox(
-                        isRefreshing = isBusy,
-                        onRefresh = onRefreshAll,
-                        state = inboxPullState,
-                        indicator = {
-                            PullToRefreshDefaults.Indicator(
-                                state = inboxPullState,
-                                isRefreshing = isBusy,
-                                containerColor = colors.ink,
-                                color = colors.paper,
-                                modifier = Modifier.align(Alignment.TopCenter)
-                            )
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        if (inboxEpisodes.isEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                InkEmptyState(
-                                    title = "Bandeja de entrada al día",
-                                    subtitle = if (subscriptions.isEmpty()) {
-                                        "Suscríbete a un podcast por RSS, explora el directorio o importa tu OPML de AntennaPod."
+                    val selectedInboxList = remember(inboxEpisodes, selectedGuids) {
+                        inboxEpisodes.filter { it.guid in selectedGuids }
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (selectionMode && pagerState.currentPage == page) {
+                            EpisodeMultiSelectBar(
+                                selectedCount = selectedInboxList.size,
+                                totalCount = inboxEpisodes.size,
+                                showArchive = true,
+                                showMarkUnplayed = false,
+                                hasDownloadedSelected = selectedInboxList.any { it.downloadStatus == "COMPLETED" },
+                                onSelectAllToggle = {
+                                    selectedGuids = if (selectedInboxList.size == inboxEpisodes.size) {
+                                        emptySet()
                                     } else {
-                                        "No hay episodios nuevos pendientes. Desliza hacia abajo para actualizar tus feeds."
-                                    },
-                                    icon = Icons.Rounded.Podcasts,
-                                    actionLabel = if (subscriptions.isEmpty()) "Descubrir podcasts" else "Actualizar feeds",
-                                    onActionClick = {
-                                        if (subscriptions.isEmpty()) {
-                                            scope.launch { pagerState.animateScrollToPage(PodcastTabMode.entries.indexOf(PodcastTabMode.DISCOVER)) }
-                                        } else {
-                                            onRefreshAll()
-                                        }
+                                        inboxEpisodes.map { it.guid }.toSet()
                                     }
+                                },
+                                onClear = { selectedGuids = emptySet() },
+                                onMarkPlayed = {
+                                    onBatchMarkPlayed(selectedInboxList.map { it.guid }, true, true)
+                                    selectedGuids = emptySet()
+                                },
+                                onMarkUnplayed = {
+                                    onBatchMarkPlayed(selectedInboxList.map { it.guid }, false, false)
+                                    selectedGuids = emptySet()
+                                },
+                                onEnqueue = {
+                                    onBatchEnqueue(selectedInboxList)
+                                    selectedGuids = emptySet()
+                                },
+                                onDownload = {
+                                    onBatchDownload(selectedInboxList)
+                                    selectedGuids = emptySet()
+                                },
+                                onDeleteDownloads = {
+                                    onBatchDeleteDownloads(selectedInboxList.filter { it.downloadStatus == "COMPLETED" }.map { it.guid })
+                                    selectedGuids = emptySet()
+                                },
+                                onArchive = {
+                                    onBatchArchive(selectedInboxList.map { it.guid })
+                                    selectedGuids = emptySet()
+                                }
+                            )
+                        }
+                        PullToRefreshBox(
+                            isRefreshing = isBusy,
+                            onRefresh = onRefreshAll,
+                            state = inboxPullState,
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = inboxPullState,
+                                    isRefreshing = isBusy,
+                                    containerColor = colors.ink,
+                                    color = colors.paper,
+                                    modifier = Modifier.align(Alignment.TopCenter)
                                 )
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 24.dp)
-                            ) {
-                                item { InkSectionHeader(title = "Bandeja estilo AntennaPod") }
-                                items(inboxEpisodes, key = { it.guid }) { ep ->
-                                    val swipeEnabled = inboxSwipeRightAction != InboxSwipeAction.NONE ||
-                                        inboxSwipeLeftAction != InboxSwipeAction.NONE
-                                    if (swipeEnabled) {
-                                        val dismissState = rememberSwipeToDismissBoxState(
-                                            confirmValueChange = { value ->
-                                                val action = when (value) {
-                                                    SwipeToDismissBoxValue.StartToEnd -> inboxSwipeRightAction
-                                                    SwipeToDismissBoxValue.EndToStart -> inboxSwipeLeftAction
-                                                    SwipeToDismissBoxValue.Settled -> InboxSwipeAction.NONE
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            if (inboxEpisodes.isEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    InkEmptyState(
+                                        title = "Bandeja de entrada al día",
+                                        subtitle = if (subscriptions.isEmpty()) {
+                                            "Suscríbete a un podcast por RSS, explora el directorio o importa tu OPML de AntennaPod."
+                                        } else {
+                                            "No hay episodios nuevos pendientes. Desliza hacia abajo para actualizar tus feeds."
+                                        },
+                                        icon = Icons.Rounded.Podcasts,
+                                        actionLabel = if (subscriptions.isEmpty()) "Descubrir podcasts" else "Actualizar feeds",
+                                        onActionClick = {
+                                            if (subscriptions.isEmpty()) {
+                                                scope.launch { pagerState.animateScrollToPage(PodcastTabMode.entries.indexOf(PodcastTabMode.DISCOVER)) }
+                                            } else {
+                                                onRefreshAll()
+                                            }
+                                        }
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 24.dp)
+                                ) {
+                                    item { InkSectionHeader(title = "Bandeja estilo AntennaPod") }
+                                    items(inboxEpisodes, key = { it.guid }) { ep ->
+                                        val isSelected = ep.guid in selectedGuids
+                                        val swipeEnabled = !selectionMode && (
+                                            inboxSwipeRightAction != InboxSwipeAction.NONE ||
+                                                inboxSwipeLeftAction != InboxSwipeAction.NONE
+                                            )
+                                        if (swipeEnabled) {
+                                            val dismissState = rememberSwipeToDismissBoxState(
+                                                confirmValueChange = { value ->
+                                                    val action = when (value) {
+                                                        SwipeToDismissBoxValue.StartToEnd -> inboxSwipeRightAction
+                                                        SwipeToDismissBoxValue.EndToStart -> inboxSwipeLeftAction
+                                                        SwipeToDismissBoxValue.Settled -> InboxSwipeAction.NONE
+                                                    }
+                                                    when (action) {
+                                                        InboxSwipeAction.QUEUE -> onEnqueueEpisode(ep, false)
+                                                        InboxSwipeAction.DOWNLOAD -> onDownloadEpisode(ep)
+                                                        InboxSwipeAction.ARCHIVE -> onArchiveInbox(ep.guid)
+                                                        InboxSwipeAction.MARK_PLAYED -> onMarkInboxPlayed(ep.guid)
+                                                        InboxSwipeAction.NONE -> Unit
+                                                    }
+                                                    // Always return false so the row never locks into the swiped state when Undo restores it
+                                                    false
                                                 }
-                                                when (action) {
-                                                    InboxSwipeAction.QUEUE -> {
-                                                        onEnqueueEpisode(ep, false)
-                                                        false
-                                                    }
-                                                    InboxSwipeAction.DOWNLOAD -> {
-                                                        onDownloadEpisode(ep)
-                                                        false
-                                                    }
-                                                    InboxSwipeAction.ARCHIVE -> {
-                                                        onArchiveInbox(ep.guid)
-                                                        true
-                                                    }
-                                                    InboxSwipeAction.NONE -> false
+                                            )
+                                            LaunchedEffect(ep.guid, inboxEpisodes.size) {
+                                                if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                                                    dismissState.reset()
                                                 }
                                             }
-                                        )
-                                        SwipeToDismissBox(
-                                            state = dismissState,
-                                            enableDismissFromStartToEnd = inboxSwipeRightAction != InboxSwipeAction.NONE,
-                                            enableDismissFromEndToStart = inboxSwipeLeftAction != InboxSwipeAction.NONE,
-                                            backgroundContent = {
-                                                val dir = dismissState.dismissDirection
-                                                val action = when (dir) {
-                                                    SwipeToDismissBoxValue.StartToEnd -> inboxSwipeRightAction
-                                                    SwipeToDismissBoxValue.EndToStart -> inboxSwipeLeftAction
-                                                    SwipeToDismissBoxValue.Settled -> InboxSwipeAction.NONE
-                                                }
-                                                val align = if (dir == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
-                                                val icon = when (action) {
-                                                    InboxSwipeAction.QUEUE -> Icons.AutoMirrored.Rounded.PlaylistAdd
-                                                    InboxSwipeAction.ARCHIVE -> Icons.Rounded.DoneAll
-                                                    InboxSwipeAction.DOWNLOAD -> Icons.Rounded.Download
-                                                    InboxSwipeAction.NONE -> Icons.Rounded.DoneAll
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(if (action == InboxSwipeAction.NONE) colors.paper else colors.ink)
-                                                        .padding(horizontal = 24.dp),
-                                                    contentAlignment = align
-                                                ) {
-                                                    if (action != InboxSwipeAction.NONE) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = icon,
-                                                                contentDescription = action.label,
-                                                                tint = colors.paper,
-                                                                modifier = Modifier.size(22.dp)
-                                                            )
-                                                            Text(
-                                                                text = action.label.uppercase(),
-                                                                style = InkTheme.typography.button.copy(fontWeight = FontWeight.Bold),
-                                                                color = colors.paper
-                                                            )
+                                            SwipeToDismissBox(
+                                                state = dismissState,
+                                                enableDismissFromStartToEnd = inboxSwipeRightAction != InboxSwipeAction.NONE,
+                                                enableDismissFromEndToStart = inboxSwipeLeftAction != InboxSwipeAction.NONE,
+                                                backgroundContent = {
+                                                    val dir = dismissState.dismissDirection
+                                                    val action = when (dir) {
+                                                        SwipeToDismissBoxValue.StartToEnd -> inboxSwipeRightAction
+                                                        SwipeToDismissBoxValue.EndToStart -> inboxSwipeLeftAction
+                                                        SwipeToDismissBoxValue.Settled -> InboxSwipeAction.NONE
+                                                    }
+                                                    val align = if (dir == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+                                                    val icon = when (action) {
+                                                        InboxSwipeAction.QUEUE -> Icons.AutoMirrored.Rounded.PlaylistAdd
+                                                        InboxSwipeAction.ARCHIVE -> Icons.Rounded.DoneAll
+                                                        InboxSwipeAction.MARK_PLAYED -> Icons.Rounded.CheckCircleOutline
+                                                        InboxSwipeAction.DOWNLOAD -> Icons.Rounded.Download
+                                                        InboxSwipeAction.NONE -> Icons.Rounded.DoneAll
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(if (action == InboxSwipeAction.NONE) colors.paper else colors.ink)
+                                                            .padding(horizontal = 24.dp),
+                                                        contentAlignment = align
+                                                    ) {
+                                                        if (action != InboxSwipeAction.NONE) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = icon,
+                                                                    contentDescription = action.label,
+                                                                    tint = colors.paper,
+                                                                    modifier = Modifier.size(22.dp)
+                                                                )
+                                                                Text(
+                                                                    text = action.label.uppercase(),
+                                                                    style = InkTheme.typography.button.copy(fontWeight = FontWeight.Bold),
+                                                                    color = colors.paper
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
+                                            ) {
+                                                Box(modifier = Modifier.background(colors.paper)) {
+                                                    PodcastEpisodeCard(
+                                                        episode = ep,
+                                                        isPlayingHere = ep.guid == activeMediaId,
+                                                        showArchiveButton = true,
+                                                        fullTitle = fullEpisodeTitles,
+                                                        selectionMode = selectionMode,
+                                                        isSelected = isSelected,
+                                                        onToggleSelect = { toggleSelect(ep.guid) },
+                                                        onStartMultiSelect = { selectedGuids = selectedGuids + ep.guid },
+                                                        onPlay = { onPlayEpisode(ep) },
+                                                        onEnqueue = { onEnqueueEpisode(ep, false) },
+                                                        onEnqueueNext = { onEnqueueEpisode(ep, true) },
+                                                        onDownload = { onDownloadEpisode(ep) },
+                                                        onDeleteDownload = { onDeleteDownload(ep.guid) },
+                                                        onExport = { onExportEpisode(ep) },
+                                                        onTogglePlayed = { onToggleEpisodePlayed(ep) },
+                                                        onOpenPodcast = { onOpenPodcastDetail(ep.podcastFeedUrl) },
+                                                        onArchive = { onArchiveInbox(ep.guid) }
+                                                    )
+                                                }
                                             }
-                                        ) {
-                                            Box(modifier = Modifier.background(colors.paper)) {
-                                                PodcastEpisodeCard(
-                                                    episode = ep,
-                                                    isPlayingHere = ep.guid == activeMediaId,
-                                                    showArchiveButton = true,
-                                                    fullTitle = fullEpisodeTitles,
-                                                    onPlay = { onPlayEpisode(ep) },
-                                                    onEnqueue = { onEnqueueEpisode(ep, false) },
-                                                    onEnqueueNext = { onEnqueueEpisode(ep, true) },
-                                                    onDownload = { onDownloadEpisode(ep) },
-                                                    onDeleteDownload = { onDeleteDownload(ep.guid) },
-                                                    onExport = { onExportEpisode(ep) },
-                                                    onTogglePlayed = { onToggleEpisodePlayed(ep) },
-                                                    onOpenPodcast = { onOpenPodcastDetail(ep.podcastFeedUrl) },
-                                                    onArchive = { onArchiveInbox(ep.guid) }
-                                                )
-                                            }
+                                        } else {
+                                            PodcastEpisodeCard(
+                                                episode = ep,
+                                                isPlayingHere = ep.guid == activeMediaId,
+                                                showArchiveButton = true,
+                                                fullTitle = fullEpisodeTitles,
+                                                selectionMode = selectionMode,
+                                                isSelected = isSelected,
+                                                onToggleSelect = { toggleSelect(ep.guid) },
+                                                onStartMultiSelect = { selectedGuids = selectedGuids + ep.guid },
+                                                onPlay = { onPlayEpisode(ep) },
+                                                onEnqueue = { onEnqueueEpisode(ep, false) },
+                                                onEnqueueNext = { onEnqueueEpisode(ep, true) },
+                                                onDownload = { onDownloadEpisode(ep) },
+                                                onDeleteDownload = { onDeleteDownload(ep.guid) },
+                                                onExport = { onExportEpisode(ep) },
+                                                onTogglePlayed = { onToggleEpisodePlayed(ep) },
+                                                onOpenPodcast = { onOpenPodcastDetail(ep.podcastFeedUrl) },
+                                                onArchive = { onArchiveInbox(ep.guid) }
+                                            )
                                         }
-                                    } else {
-                                        PodcastEpisodeCard(
-                                            episode = ep,
-                                            isPlayingHere = ep.guid == activeMediaId,
-                                            showArchiveButton = true,
-                                            fullTitle = fullEpisodeTitles,
-                                            onPlay = { onPlayEpisode(ep) },
-                                            onEnqueue = { onEnqueueEpisode(ep, false) },
-                                            onEnqueueNext = { onEnqueueEpisode(ep, true) },
-                                            onDownload = { onDownloadEpisode(ep) },
-                                            onDeleteDownload = { onDeleteDownload(ep.guid) },
-                                            onExport = { onExportEpisode(ep) },
-                                            onTogglePlayed = { onToggleEpisodePlayed(ep) },
-                                            onOpenPodcast = { onOpenPodcastDetail(ep.podcastFeedUrl) },
-                                            onArchive = { onArchiveInbox(ep.guid) }
-                                        )
                                     }
                                 }
                             }
@@ -453,34 +542,78 @@ fun PodcastsScreen(
                 }
 
                 PodcastTabMode.DOWNLOADS -> {
-                    if (downloadedEpisodes.isEmpty()) {
-                        InkEmptyState(
-                            title = "Sin episodios descargados",
-                            subtitle = "Descarga episodios para escuchar en avión o sin cobertura; se limpian automáticamente al terminar.",
-                            icon = Icons.Rounded.Download
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 24.dp)
-                        ) {
-                            item { InkSectionHeader(title = "Almacenamiento offline") }
-                            items(downloadedEpisodes, key = { it.guid }) { ep ->
-                                PodcastEpisodeCard(
-                                    episode = ep,
-                                    isPlayingHere = ep.guid == activeMediaId,
-                                    showArchiveButton = false,
-                                    fullTitle = fullEpisodeTitles,
-                                    onPlay = { onPlayEpisode(ep) },
-                                    onEnqueue = { onEnqueueEpisode(ep, false) },
-                                    onEnqueueNext = { onEnqueueEpisode(ep, true) },
-                                    onDownload = { onDownloadEpisode(ep) },
-                                    onDeleteDownload = { onDeleteDownload(ep.guid) },
-                                    onExport = { onExportEpisode(ep) },
-                                    onTogglePlayed = { onToggleEpisodePlayed(ep) },
-                                    onOpenPodcast = { onOpenPodcastDetail(ep.podcastFeedUrl) },
-                                    onArchive = {}
-                                )
+                    val selectedDownloads = remember(downloadedEpisodes, selectedGuids) {
+                        downloadedEpisodes.filter { it.guid in selectedGuids }
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (selectionMode && pagerState.currentPage == page) {
+                            EpisodeMultiSelectBar(
+                                selectedCount = selectedDownloads.size,
+                                totalCount = downloadedEpisodes.size,
+                                showArchive = false,
+                                showMarkUnplayed = true,
+                                hasDownloadedSelected = selectedDownloads.isNotEmpty(),
+                                onSelectAllToggle = {
+                                    selectedGuids = if (selectedDownloads.size == downloadedEpisodes.size) {
+                                        emptySet()
+                                    } else {
+                                        downloadedEpisodes.map { it.guid }.toSet()
+                                    }
+                                },
+                                onClear = { selectedGuids = emptySet() },
+                                onMarkPlayed = {
+                                    onBatchMarkPlayed(selectedDownloads.map { it.guid }, true, false)
+                                    selectedGuids = emptySet()
+                                },
+                                onMarkUnplayed = {
+                                    onBatchMarkPlayed(selectedDownloads.map { it.guid }, false, false)
+                                    selectedGuids = emptySet()
+                                },
+                                onEnqueue = {
+                                    onBatchEnqueue(selectedDownloads)
+                                    selectedGuids = emptySet()
+                                },
+                                onDownload = {},
+                                onDeleteDownloads = {
+                                    onBatchDeleteDownloads(selectedDownloads.map { it.guid })
+                                    selectedGuids = emptySet()
+                                },
+                                onArchive = {}
+                            )
+                        }
+                        if (downloadedEpisodes.isEmpty()) {
+                            InkEmptyState(
+                                title = "Sin episodios descargados",
+                                subtitle = "Descarga episodios para escuchar en avión o sin cobertura; se limpian automáticamente al terminar.",
+                                icon = Icons.Rounded.Download
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 24.dp)
+                            ) {
+                                item { InkSectionHeader(title = "Almacenamiento offline") }
+                                items(downloadedEpisodes, key = { it.guid }) { ep ->
+                                    PodcastEpisodeCard(
+                                        episode = ep,
+                                        isPlayingHere = ep.guid == activeMediaId,
+                                        showArchiveButton = false,
+                                        fullTitle = fullEpisodeTitles,
+                                        selectionMode = selectionMode,
+                                        isSelected = ep.guid in selectedGuids,
+                                        onToggleSelect = { toggleSelect(ep.guid) },
+                                        onStartMultiSelect = { selectedGuids = selectedGuids + ep.guid },
+                                        onPlay = { onPlayEpisode(ep) },
+                                        onEnqueue = { onEnqueueEpisode(ep, false) },
+                                        onEnqueueNext = { onEnqueueEpisode(ep, true) },
+                                        onDownload = { onDownloadEpisode(ep) },
+                                        onDeleteDownload = { onDeleteDownload(ep.guid) },
+                                        onExport = { onExportEpisode(ep) },
+                                        onTogglePlayed = { onToggleEpisodePlayed(ep) },
+                                        onOpenPodcast = { onOpenPodcastDetail(ep.podcastFeedUrl) },
+                                        onArchive = {}
+                                    )
+                                }
                             }
                         }
                     }
@@ -638,6 +771,161 @@ fun PodcastsScreen(
     }
 }
 
+@Composable
+fun EpisodeMultiSelectBar(
+    selectedCount: Int,
+    totalCount: Int,
+    showArchive: Boolean,
+    showMarkUnplayed: Boolean,
+    hasDownloadedSelected: Boolean,
+    onSelectAllToggle: () -> Unit,
+    onClear: () -> Unit,
+    onMarkPlayed: () -> Unit,
+    onMarkUnplayed: () -> Unit,
+    onEnqueue: () -> Unit,
+    onDownload: () -> Unit,
+    onDeleteDownloads: () -> Unit,
+    onArchive: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = InkTheme.colors
+    val spacing = InkTheme.spacing
+    val allSelected = selectedCount >= totalCount && totalCount > 0
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.ink)
+            .padding(top = 4.dp, bottom = 8.dp)
+            .testTag("episode_multiselect_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacing.screenHorizontal - 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            InkIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Salir de selección múltiple",
+                bordered = false,
+                inverted = true,
+                onClick = onClear
+            )
+            Text(
+                text = "$selectedCount seleccionados",
+                style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                color = colors.paper,
+                modifier = Modifier.weight(1f)
+            )
+            InkIconButton(
+                icon = Icons.Rounded.SelectAll,
+                contentDescription = if (allSelected) "Deseleccionar todos" else "Seleccionar todos",
+                bordered = false,
+                inverted = true,
+                onClick = onSelectAllToggle,
+                modifier = Modifier.testTag("multiselect_all_btn")
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = spacing.screenHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                MultiSelectActionChip(
+                    label = "Escuchado",
+                    icon = Icons.Rounded.CheckCircleOutline,
+                    onClick = onMarkPlayed,
+                    testTagName = "batch_mark_played_btn"
+                )
+            }
+            if (showMarkUnplayed) {
+                item {
+                    MultiSelectActionChip(
+                        label = "Sin escuchar",
+                        icon = Icons.Rounded.RadioButtonUnchecked,
+                        onClick = onMarkUnplayed,
+                        testTagName = "batch_mark_unplayed_btn"
+                    )
+                }
+            }
+            if (showArchive) {
+                item {
+                    MultiSelectActionChip(
+                        label = "Archivar",
+                        icon = Icons.Rounded.DoneAll,
+                        onClick = onArchive,
+                        testTagName = "batch_archive_btn"
+                    )
+                }
+            }
+            item {
+                MultiSelectActionChip(
+                    label = "Encolar",
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    onClick = onEnqueue,
+                    testTagName = "batch_enqueue_btn"
+                )
+            }
+            if (!hasDownloadedSelected) {
+                item {
+                    MultiSelectActionChip(
+                        label = "Descargar",
+                        icon = Icons.Rounded.Download,
+                        onClick = onDownload,
+                        testTagName = "batch_download_btn"
+                    )
+                }
+            } else {
+                item {
+                    MultiSelectActionChip(
+                        label = "Borrar descarga",
+                        icon = Icons.Rounded.DeleteOutline,
+                        onClick = onDeleteDownloads,
+                        testTagName = "batch_delete_dl_btn"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiSelectActionChip(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTagName: String
+) {
+    val colors = InkTheme.colors
+    val shape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 50.dp)
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(shape)
+            .background(colors.paper, shape)
+            .border(1.dp, colors.paper, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag(testTagName),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = colors.ink,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            style = InkTheme.typography.button.copy(fontWeight = FontWeight.Bold),
+            color = colors.ink,
+            maxLines = 1
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PodcastEpisodeCard(
@@ -645,6 +933,10 @@ fun PodcastEpisodeCard(
     isPlayingHere: Boolean,
     showArchiveButton: Boolean,
     fullTitle: Boolean = false,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onStartMultiSelect: () -> Unit = {},
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
     onEnqueueNext: () -> Unit = onEnqueue,
@@ -664,26 +956,41 @@ fun PodcastEpisodeCard(
     val isDownloaded = episode.downloadStatus == "COMPLETED"
     val isDownloading = episode.downloadStatus == "DOWNLOADING" || episode.downloadStatus == "QUEUED"
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (isSelected) colors.ink.copy(alpha = 0.08f) else colors.paper)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = onPlay,
+                    onClick = {
+                        if (selectionMode) onToggleSelect() else onPlay()
+                    },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showActionsSheet = true
+                        if (selectionMode) onToggleSelect() else onStartMultiSelect()
                     }
                 )
                 .padding(
-                    start = if (isPlayingHere) 0.dp else spacing.screenHorizontal,
+                    start = if (isPlayingHere && !selectionMode) 0.dp else spacing.screenHorizontal,
                     end = (spacing.screenHorizontal - 10.dp).coerceAtLeast(6.dp),
                     top = 12.dp,
                     bottom = 12.dp
                 )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isPlayingHere) {
+                if (selectionMode) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                        contentDescription = if (isSelected) "Seleccionado" else "No seleccionado",
+                        tint = colors.ink,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(24.dp)
+                    )
+                } else if (isPlayingHere) {
                     Box(
                         modifier = Modifier
                             .width(4.dp)
@@ -757,30 +1064,32 @@ fun PodcastEpisodeCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(4.dp))
-                InkIconButton(
-                    icon = if (isDownloaded || isDownloading) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                    contentDescription = if (isDownloaded) "Descargado offline (toca para borrar)" else "Descargar offline",
-                    bordered = false,
-                    onClick = {
-                        if (isDownloaded) onDeleteDownload() else onDownload()
-                    },
-                    modifier = Modifier.testTag("episode_download_btn_${episode.guid.hashCode()}")
-                )
-                InkIconButton(
-                    icon = Icons.Rounded.MoreVert,
-                    contentDescription = "Más acciones del episodio",
-                    bordered = false,
-                    onClick = { showActionsSheet = true },
-                    modifier = Modifier.testTag("episode_more_btn_${episode.guid.hashCode()}")
-                )
+                if (!selectionMode) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    InkIconButton(
+                        icon = if (isDownloaded || isDownloading) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                        contentDescription = if (isDownloaded) "Descargado offline (toca para borrar)" else "Descargar offline",
+                        bordered = false,
+                        onClick = {
+                            if (isDownloaded) onDeleteDownload() else onDownload()
+                        },
+                        modifier = Modifier.testTag("episode_download_btn_${episode.guid.hashCode()}")
+                    )
+                    InkIconButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "Más acciones del episodio",
+                        bordered = false,
+                        onClick = { showActionsSheet = true },
+                        modifier = Modifier.testTag("episode_more_btn_${episode.guid.hashCode()}")
+                    )
+                }
             }
             if (progress > 0f && !episode.isPlayed) {
                 Spacer(modifier = Modifier.height(8.dp))
                 InkProgressBar(
                     progress = progress,
                     modifier = Modifier.padding(
-                        start = if (isPlayingHere) spacing.screenHorizontal else 0.dp,
+                        start = if (isPlayingHere && !selectionMode) spacing.screenHorizontal else 0.dp,
                         end = 10.dp
                     )
                 )
@@ -887,6 +1196,15 @@ fun PodcastEpisodeCard(
                             }
                         )
                     }
+                    InkListRow(
+                        title = "Seleccionar varios episodios",
+                        leadingIcon = Icons.Rounded.SelectAll,
+                        horizontalPadding = 0.dp,
+                        onClick = {
+                            showActionsSheet = false
+                            onStartMultiSelect()
+                        }
+                    )
                     if (onOpenPodcast != null && episode.podcastFeedUrl.isNotBlank()) {
                         InkListRow(
                             title = "Ir al podcast",

@@ -354,6 +354,85 @@ class DOCListenViewModel(
         }
     }
 
+    fun markInboxEpisodePlayed(guid: String) {
+        viewModelScope.launch {
+            repo.markEpisodePlayed(guid, true, preferences.value.autoDeletePlayed)
+            showStatus(
+                msg = "Marcado como escuchado",
+                undoLabel = "Deshacer",
+                onUndo = {
+                    viewModelScope.launch {
+                        repo.markEpisodePlayedFromInboxUndo(guid)
+                        clearStatusBanner()
+                    }
+                }
+            )
+        }
+    }
+
+    fun batchMarkEpisodesPlayed(guids: List<String>, played: Boolean, restoreToInboxOnUndo: Boolean = false) {
+        if (guids.isEmpty()) return
+        viewModelScope.launch {
+            repo.markEpisodesPlayedBatch(guids, played, preferences.value.autoDeletePlayed)
+            val label = if (played) "${guids.size} marcados como escuchados" else "${guids.size} marcados sin escuchar"
+            showStatus(
+                msg = label,
+                undoLabel = "Deshacer",
+                onUndo = {
+                    viewModelScope.launch {
+                        repo.markEpisodesPlayedBatch(guids, !played, false)
+                        if (played && restoreToInboxOnUndo) {
+                            repo.unarchiveBatchFromInbox(guids)
+                        }
+                        clearStatusBanner()
+                    }
+                }
+            )
+        }
+    }
+
+    fun batchArchiveInboxEpisodes(guids: List<String>) {
+        if (guids.isEmpty()) return
+        viewModelScope.launch {
+            repo.archiveBatchFromInbox(guids)
+            showStatus(
+                msg = "${guids.size} episodios archivados",
+                undoLabel = "Deshacer",
+                onUndo = {
+                    viewModelScope.launch {
+                        repo.unarchiveBatchFromInbox(guids)
+                        clearStatusBanner()
+                    }
+                }
+            )
+        }
+    }
+
+    fun batchEnqueueEpisodes(episodes: List<EpisodeEntity>) {
+        if (episodes.isEmpty()) return
+        viewModelScope.launch {
+            episodes.forEach { repo.addToQueue(repo.episodeToPlayable(it), playNext = false) }
+            showStatus("${episodes.size} episodios añadidos a la cola")
+        }
+    }
+
+    fun batchDownloadEpisodes(episodes: List<EpisodeEntity>) {
+        if (episodes.isEmpty()) return
+        viewModelScope.launch {
+            val wifiOnly = preferences.value.wifiOnlyDownloads
+            episodes.forEach { repo.enqueueEpisodeDownload(it, wifiOnly) }
+            showStatus("Descargando ${episodes.size} episodios")
+        }
+    }
+
+    fun batchDeleteEpisodeDownloads(guids: List<String>) {
+        if (guids.isEmpty()) return
+        viewModelScope.launch {
+            repo.deleteEpisodeDownloadsBatch(guids)
+            showStatus("Descargas eliminadas (${guids.size})")
+        }
+    }
+
     fun archiveInboxEpisode(guid: String) {
         viewModelScope.launch {
             repo.archiveFromInbox(guid)
@@ -497,20 +576,25 @@ class DOCListenViewModel(
         }
     }
 
-    // --- Bookmarks ---
+    // --- Bookmarks & Timestamped Study Notes ---
     fun addCurrentBookmark(label: String, note: String) {
         val state = playbackState.value
         val item = state.currentItem ?: return
+        addStudyNoteAt(state.positionMs, label, note)
+    }
+
+    fun addStudyNoteAt(positionMs: Long, label: String, note: String) {
+        val item = playbackState.value.currentItem ?: return
         viewModelScope.launch {
             repo.addBookmark(
                 mediaId = item.mediaId,
                 format = item.format,
                 itemTitle = item.title,
-                positionMs = state.positionMs,
+                positionMs = positionMs.coerceAtLeast(0L),
                 label = label,
                 note = note
             )
-            showStatus("Marcador guardado")
+            showStatus("Nota guardada en ${com.example.ui.components.formatDurationMs(positionMs)}")
         }
     }
 
@@ -693,6 +777,47 @@ class DOCListenViewModel(
     fun findEpisodeForExport(guid: String, onFound: (EpisodeEntity?) -> Unit) {
         viewModelScope.launch {
             onFound(repo.getEpisodeByGuid(guid))
+        }
+    }
+
+    fun exportCurrentStudyNotesMarkdown(uri: Uri) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyNotesMarkdownToUri(uri, item, notes, state.transcriptCues)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error exportando notas: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportCurrentStudyBundleAuto() {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Exportando audio y notas Markdown...")
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyBundleAutomatic(item, notes, state.transcriptCues)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error al exportar paquete: ${e.message}") }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportCurrentStudyBundleToFolder(treeUri: Uri) {
+        val state = playbackState.value
+        val item = state.currentItem ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            showStatus("Exportando audio y notas Markdown...")
+            val notes = repo.getBookmarksOnceForMedia(item.mediaId)
+            repo.exportStudyBundleToCustomFolder(item, notes, state.transcriptCues, treeUri)
+                .onSuccess { showStatus(it) }
+                .onFailure { e -> showStatus("Error al exportar paquete: ${e.message}") }
+            _isBusy.value = false
         }
     }
 

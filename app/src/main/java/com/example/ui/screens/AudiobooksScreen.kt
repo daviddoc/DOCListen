@@ -100,6 +100,7 @@ fun AudiobooksScreen(
 
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = false,
             beyondViewportPageCount = 1,
             modifier = Modifier
                 .weight(1f)

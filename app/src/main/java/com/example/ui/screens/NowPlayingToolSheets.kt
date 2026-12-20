@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -19,7 +23,14 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -27,25 +38,32 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.QueueItemEntity
 import com.example.data.model.ChapterItem
 import com.example.data.model.MediaFormat
 import com.example.data.model.SleepTimerMode
+import com.example.data.model.TranscriptCue
 import com.example.data.model.UserPreferences
 import com.example.data.remote.RssAndOpmlParser
 import com.example.designsystem.InkBadge
 import com.example.designsystem.InkCard
+import com.example.designsystem.InkCompactTag
 import com.example.designsystem.InkEmptyState
 import com.example.designsystem.InkFilterChip
+import com.example.designsystem.InkHairlineDivider
 import com.example.designsystem.InkIconButton
 import com.example.designsystem.InkListRow
 import com.example.designsystem.InkOutlinedButton
@@ -57,14 +75,57 @@ import com.example.designsystem.InkTheme
 import com.example.player.PlaybackUiState
 import com.example.player.SleepTimerState
 import com.example.ui.components.formatDurationMs
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 internal enum class PlayerToolSheet(val title: String) {
     QUEUE("Cola de reproducción"),
-    NOTES("Notas y transcripción"),
+    NOTES("Estudio y transcripción"),
     CHAPTERS("Capítulos y marcadores"),
     AUDIO_FX("Velocidad y voz"),
     SLEEP("Temporizador de apagado")
+}
+
+private sealed interface StudyTimelineEntry {
+    val sortMs: Long
+    val key: String
+
+    data class Note(val bookmark: BookmarkEntity) : StudyTimelineEntry {
+        override val sortMs: Long get() = bookmark.positionMs
+        override val key: String get() = "note_${bookmark.id}"
+    }
+
+    data class Cue(val index: Int, val cue: TranscriptCue) : StudyTimelineEntry {
+        override val sortMs: Long get() = cue.startMs
+        override val key: String get() = "cue_${index}_${cue.startMs}_${cue.text.hashCode()}"
+    }
+}
+
+internal fun parseTimestampToMs(raw: String): Long? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    val parts = clean.split(":").map { it.trim() }
+    if (parts.any { it.isEmpty() || it.any { ch -> !ch.isDigit() } }) return null
+    return when (parts.size) {
+        1 -> {
+            val seconds = parts[0].toLongOrNull() ?: return null
+            seconds * 1000L
+        }
+        2 -> {
+            val minutes = parts[0].toLongOrNull() ?: return null
+            val seconds = parts[1].toLongOrNull() ?: return null
+            if (seconds >= 60L) return null
+            (minutes * 60L + seconds) * 1000L
+        }
+        3 -> {
+            val hours = parts[0].toLongOrNull() ?: return null
+            val minutes = parts[1].toLongOrNull() ?: return null
+            val seconds = parts[2].toLongOrNull() ?: return null
+            if (minutes >= 60L || seconds >= 60L) return null
+            (hours * 3600L + minutes * 60L + seconds) * 1000L
+        }
+        else -> null
+    }
 }
 
 @Composable
@@ -102,86 +163,280 @@ internal fun PlayerNotesSheetContent(
     playbackState: PlaybackUiState,
     isRadio: Boolean,
     showNotesHtml: String,
-    onSeekTo: (Long) -> Unit
+    bookmarks: List<BookmarkEntity>,
+    onSeekTo: (Long) -> Unit,
+    onPreviousTrack: () -> Unit,
+    onNextTrack: () -> Unit,
+    onSelectChapter: (ChapterItem) -> Unit,
+    onOpenAddStudyNote: () -> Unit,
+    onDeleteBookmark: (Long) -> Unit,
+    onExportStudyNotesMd: () -> Unit,
+    onExportStudyBundle: () -> Unit
 ) {
     val colors = InkTheme.colors
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
     var transcriptFilter by remember { mutableStateOf("") }
     var autoFollow by remember { mutableStateOf(true) }
-    val listState = rememberLazyListState()
+    var showTimeJump by remember { mutableStateOf(false) }
+    var timeJumpQuery by remember { mutableStateOf("") }
+    var timeJumpError by remember { mutableStateOf<String?>(null) }
+    var showDescription by remember { mutableStateOf(false) }
+    // 0 = Todo (notas + transcripción), 1 = Mis notas, 2 = Transcripción
+    var viewFilter by remember { mutableIntStateOf(0) }
+
     val cleanNotes = remember(showNotesHtml) { RssAndOpmlParser.stripHtml(showNotesHtml) }
     val timestamps = remember(cleanNotes) { RssAndOpmlParser.extractTimestampsFromNotes(cleanNotes) }
     val hasTimedCues = remember(playbackState.transcriptCues) {
         playbackState.transcriptCues.any { it.startMs > 0L || it.endMs > 0L }
     }
-    val filteredCues = remember(playbackState.transcriptCues, transcriptFilter) {
-        playbackState.transcriptCues.filter {
-            transcriptFilter.isBlank() || it.text.contains(transcriptFilter, ignoreCase = true)
-        }
-    }
-    val activeCueIndex = remember(filteredCues, playbackState.positionMs, hasTimedCues) {
-        if (!hasTimedCues) -1
-        else filteredCues.indexOfFirst { cue ->
-            cue.endMs > cue.startMs && playbackState.positionMs in cue.startMs..cue.endMs
-        }
-    }
 
-    LaunchedEffect(activeCueIndex, autoFollow, transcriptFilter) {
-        if (autoFollow && transcriptFilter.isBlank() && activeCueIndex >= 0) {
-            val headerOffset = (if (timestamps.isNotEmpty() && !isRadio) 1 else 0) + 3
-            runCatching {
-                listState.animateScrollToItem((headerOffset + activeCueIndex).coerceAtLeast(0))
-            }
+    val timelineEntries = remember(playbackState.transcriptCues, bookmarks, transcriptFilter, viewFilter) {
+        val query = transcriptFilter.trim()
+        val noteItems = if (viewFilter == 0 || viewFilter == 1) {
+            bookmarks
+                .filter { bm ->
+                    query.isBlank() ||
+                        bm.label.contains(query, ignoreCase = true) ||
+                        bm.note.contains(query, ignoreCase = true)
+                }
+                .map { StudyTimelineEntry.Note(it) }
+        } else {
+            emptyList()
         }
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 430.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        if (timestamps.isNotEmpty() && !isRadio) {
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(timestamps.size) { idx ->
-                        val (label, ms) = timestamps[idx]
-                        InkFilterChip(
-                            label = "⏱ $label",
-                            selected = false,
-                            onClick = { onSeekTo(ms) }
-                        )
+        val cueItems = if (viewFilter == 0 || viewFilter == 2) {
+            playbackState.transcriptCues
+                .mapIndexedNotNull { idx, cue ->
+                    if (query.isBlank() ||
+                        cue.text.contains(query, ignoreCase = true) ||
+                        (cue.speaker?.contains(query, ignoreCase = true) == true)
+                    ) {
+                        StudyTimelineEntry.Cue(idx, cue)
+                    } else {
+                        null
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+        } else {
+            emptyList()
+        }
+        when (viewFilter) {
+            1 -> noteItems.sortedBy { it.sortMs }
+            2 -> cueItems
+            else -> {
+                if (hasTimedCues || cueItems.isEmpty()) {
+                    (noteItems + cueItems).sortedBy { it.sortMs }
+                } else {
+                    // Untimed plain transcript: show timestamped study notes first, then transcript paragraphs
+                    noteItems.sortedBy { it.sortMs } + cueItems
+                }
             }
         }
-        item {
-            InkCard {
-                Text(
-                    text = cleanNotes.ifBlank { "No hay notas ni descripción disponible para este audio." },
-                    style = InkTheme.typography.body,
-                    color = colors.inkSecondary
+    }
+
+    val activeTimelineIndex = remember(timelineEntries, playbackState.positionMs, hasTimedCues) {
+        if (!hasTimedCues) -1
+        else timelineEntries.indexOfFirst { entry ->
+            entry is StudyTimelineEntry.Cue &&
+                entry.cue.endMs > entry.cue.startMs &&
+                playbackState.positionMs in entry.cue.startMs..entry.cue.endMs
+        }
+    }
+
+    // Compute how many header items precede the timeline inside LazyColumn
+    val timelineHeaderOffset = remember(cleanNotes, showDescription, timestamps, isRadio, playbackState.transcriptCues.size, bookmarks.size) {
+        var count = 0
+        if (cleanNotes.isNotBlank() && showDescription) count++
+        if (timestamps.isNotEmpty() && !isRadio) count++
+        if (playbackState.transcriptCues.isNotEmpty() || bookmarks.isNotEmpty()) count++ // search bar
+        count
+    }
+
+    LaunchedEffect(activeTimelineIndex, autoFollow, transcriptFilter, viewFilter) {
+        if (autoFollow && transcriptFilter.isBlank() && activeTimelineIndex >= 0) {
+            runCatching {
+                listState.animateScrollToItem((timelineHeaderOffset + activeTimelineIndex).coerceAtLeast(0))
+            }
+        }
+    }
+
+    fun executeTimeJump() {
+        val ms = parseTimestampToMs(timeJumpQuery)
+        if (ms == null) {
+            timeJumpError = "Usa formato MM:SS o HH:MM:SS (ej. 12:30)"
+            return
+        }
+        val clamped = if (playbackState.durationMs > 0L) ms.coerceIn(0L, playbackState.durationMs) else ms
+        timeJumpError = null
+        onSeekTo(clamped)
+        val nearestIdx = timelineEntries.indexOfFirst { it.sortMs >= clamped }
+            .takeIf { it >= 0 }
+            ?: (timelineEntries.lastIndex.takeIf { it >= 0 })
+        if (nearestIdx != null) {
+            scope.launch {
+                runCatching { listState.animateScrollToItem(timelineHeaderOffset + nearestIdx) }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Sticky Navigation & Study Control Bar (always visible while reading long transcripts)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                InkIconButton(
+                    icon = Icons.Rounded.VerticalAlignTop,
+                    contentDescription = "Volver arriba",
+                    bordered = true,
+                    onClick = {
+                        autoFollow = false
+                        scope.launch { listState.animateScrollToItem(0) }
+                    },
+                    modifier = Modifier.testTag("transcript_scroll_top_btn")
+                )
+                if (!isRadio) {
+                    InkIconButton(
+                        icon = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Episodio o capítulo anterior",
+                        bordered = false,
+                        onClick = onPreviousTrack,
+                        modifier = Modifier.testTag("transcript_prev_btn")
+                    )
+                    InkIconButton(
+                        icon = Icons.Rounded.SkipNext,
+                        contentDescription = "Episodio o capítulo siguiente",
+                        bordered = false,
+                        onClick = onNextTrack,
+                        modifier = Modifier.testTag("transcript_next_btn")
+                    )
+                    InkIconButton(
+                        icon = Icons.Rounded.Schedule,
+                        contentDescription = "Ir a minuto y segundo concreto",
+                        bordered = showTimeJump,
+                        inverted = showTimeJump,
+                        onClick = {
+                            showTimeJump = !showTimeJump
+                            timeJumpError = null
+                        },
+                        modifier = Modifier.testTag("transcript_time_jump_toggle")
+                    )
+                }
+            }
+
+            if (!isRadio) {
+                InkPrimaryButton(
+                    text = "+ Nota ${formatDurationMs(playbackState.positionMs)}",
+                    icon = Icons.Rounded.EditNote,
+                    onClick = onOpenAddStudyNote,
+                    modifier = Modifier.testTag("transcript_add_study_note_btn")
                 )
             }
         }
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+
+        // Inline Jump to MM:SS / HH:MM:SS bar
+        if (showTimeJump && !isRadio) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    InkSearchBar(
+                        query = timeJumpQuery,
+                        onQueryChange = {
+                            timeJumpQuery = it
+                            timeJumpError = null
+                        },
+                        placeholder = "MM:SS o HH:MM:SS (ej. 14:35)",
+                        onSearch = { executeTimeJump() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("transcript_time_jump_input")
+                    )
+                    InkPrimaryButton(
+                        text = "Ir",
+                        onClick = { executeTimeJump() },
+                        modifier = Modifier.testTag("transcript_time_jump_go_btn")
+                    )
+                }
+                if (timeJumpError != null) {
+                    Text(
+                        text = timeJumpError.orEmpty(),
+                        style = InkTheme.typography.caption,
+                        color = colors.error
+                    )
+                }
+            }
+        }
+
+        // Quick chapter navigation pills right inside the transcript sheet
+        if (!isRadio && playbackState.chapters.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                InkSectionHeader(
-                    title = if (hasTimedCues) "Transcripción sincronizada" else "Transcripción del episodio",
-                    horizontalPadding = 0.dp,
-                    modifier = Modifier.weight(1f)
+                items(playbackState.chapters, key = { "tr_ch_${it.index}_${it.startMs}" }) { ch ->
+                    val isCurrent = playbackState.activeChapter?.index == ch.index
+                    InkCompactTag(
+                        label = "${ch.index + 1}. ${ch.title.take(26)}",
+                        selected = isCurrent,
+                        onClick = { onSelectChapter(ch) },
+                        modifier = Modifier.testTag("transcript_chapter_pill_${ch.index}")
+                    )
+                }
+            }
+        }
+
+        // Filter & view-mode strip (low visual noise)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            item {
+                InkCompactTag(
+                    label = "Todo",
+                    selected = viewFilter == 0,
+                    onClick = { viewFilter = 0 },
+                    modifier = Modifier.testTag("study_filter_all")
                 )
-                if (hasTimedCues && playbackState.transcriptCues.isNotEmpty()) {
-                    InkFilterChip(
+            }
+            item {
+                InkCompactTag(
+                    label = "Mis notas (${bookmarks.size})",
+                    selected = viewFilter == 1,
+                    onClick = { viewFilter = 1 },
+                    modifier = Modifier.testTag("study_filter_notes")
+                )
+            }
+            item {
+                InkCompactTag(
+                    label = "Transcripción (${playbackState.transcriptCues.size})",
+                    selected = viewFilter == 2,
+                    onClick = { viewFilter = 2 },
+                    modifier = Modifier.testTag("study_filter_transcript")
+                )
+            }
+            if (cleanNotes.isNotBlank()) {
+                item {
+                    InkCompactTag(
+                        label = if (showDescription) "Ocultar sinopsis" else "Sinopsis",
+                        selected = showDescription,
+                        onClick = { showDescription = !showDescription }
+                    )
+                }
+            }
+            if (hasTimedCues && playbackState.transcriptCues.isNotEmpty()) {
+                item {
+                    InkCompactTag(
                         label = "Auto-seguir",
                         selected = autoFollow,
                         onClick = { autoFollow = !autoFollow },
@@ -190,49 +445,184 @@ internal fun PlayerNotesSheetContent(
                 }
             }
         }
-        if (playbackState.isLoadingTranscript) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(color = colors.ink, strokeWidth = 2.dp)
+
+        InkHairlineDivider()
+
+        // Scrollable Timeline (Show notes + Timestamped Study Notes + Synchronized Transcript)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 330.dp),
+            contentPadding = PaddingValues(bottom = 12.dp)
+        ) {
+            if (cleanNotes.isNotBlank() && showDescription) {
+                item(key = "show_notes_card") {
+                    InkCard(modifier = Modifier.padding(bottom = 8.dp)) {
+                        Text(
+                            text = cleanNotes,
+                            style = InkTheme.typography.body,
+                            color = colors.inkSecondary
+                        )
+                    }
                 }
             }
-        } else if (playbackState.transcriptCues.isEmpty()) {
-            item {
-                Text(
-                    text = "Este feed no proporciona etiqueta <podcast:transcript> (JSON, WebVTT, SRT o texto).",
-                    style = InkTheme.typography.subtitle,
-                    color = colors.inkMuted,
-                    modifier = Modifier.padding(vertical = 6.dp)
-                )
-            }
-        } else {
-            item {
-                InkSearchBar(
-                    query = transcriptFilter,
-                    onQueryChange = { transcriptFilter = it },
-                    placeholder = "Buscar texto en la transcripción...",
-                    modifier = Modifier.padding(vertical = 6.dp)
-                )
-            }
-            itemsIndexed(filteredCues, key = { idx, cue -> "cue_${idx}_${cue.startMs}_${cue.text.hashCode()}" }) { idx, cue ->
-                val isTimed = cue.startMs > 0L || cue.endMs > 0L
-                val isActiveCue = isTimed && idx == activeCueIndex
-                val subtitleText = buildString {
-                    if (isTimed) append(formatDurationMs(cue.startMs))
-                    if (!cue.speaker.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" • ")
-                        append(cue.speaker)
+
+            if (timestamps.isNotEmpty() && !isRadio) {
+                item(key = "show_notes_timestamps") {
+                    LazyRow(
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(timestamps.size) { idx ->
+                            val (label, ms) = timestamps[idx]
+                            InkCompactTag(
+                                label = "⏱ $label",
+                                selected = false,
+                                onClick = { onSeekTo(ms) }
+                            )
+                        }
                     }
-                }.ifBlank { null }
-                InkListRow(
-                    title = cue.text,
-                    subtitle = subtitleText,
-                    accentBar = isActiveCue,
-                    horizontalPadding = 4.dp,
-                    onClick = if (isTimed) ({ onSeekTo(cue.startMs) }) else null
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
+
+            if (playbackState.transcriptCues.isNotEmpty() || bookmarks.isNotEmpty()) {
+                item(key = "timeline_search") {
+                    InkSearchBar(
+                        query = transcriptFilter,
+                        onQueryChange = { transcriptFilter = it },
+                        placeholder = "Buscar en notas o transcripción...",
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (playbackState.isLoadingTranscript) {
+                item(key = "loading_tr") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(color = colors.ink, strokeWidth = 2.dp)
+                    }
+                }
+            } else if (timelineEntries.isEmpty()) {
+                item(key = "empty_timeline") {
+                    InkEmptyState(
+                        title = when (viewFilter) {
+                            1 -> "Sin notas de estudio todavía"
+                            2 -> "Sin transcripción en el feed"
+                            else -> "Sin transcripción ni notas aquí"
+                        },
+                        subtitle = if (isRadio) {
+                            "La radio en directo no incluye transcripción sincronizada."
+                        } else {
+                            "Pulsa «+ Nota» en cualquier instante para anotar ideas con minuto y segundo, y expórtalas luego junto al audio en Markdown (.md)."
+                        },
+                        icon = Icons.Rounded.EditNote
+                    )
+                }
+            } else {
+                itemsIndexed(timelineEntries, key = { _, entry -> entry.key }) { idx, entry ->
+                    when (entry) {
+                        is StudyTimelineEntry.Note -> {
+                            val bm = entry.bookmark
+                            val noteShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .clip(noteShape)
+                                    .background(colors.ink.copy(alpha = 0.06f), noteShape)
+                                    .border(InkTheme.spacing.strokeStrong, colors.ink, noteShape)
+                                    .clickable { onSeekTo(bm.positionMs) }
+                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                    .testTag("study_note_item_${bm.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    InkBadge(
+                                        text = "NOTA • ${formatDurationMs(bm.positionMs)}",
+                                        inverted = true
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = bm.label,
+                                        style = InkTheme.typography.body.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    InkIconButton(
+                                        icon = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Borrar nota",
+                                        bordered = false,
+                                        onClick = { onDeleteBookmark(bm.id) }
+                                    )
+                                }
+                                if (bm.note.isNotBlank()) {
+                                    Text(
+                                        text = bm.note,
+                                        style = InkTheme.typography.body,
+                                        color = colors.inkSecondary,
+                                        modifier = Modifier.padding(top = 4.dp, end = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        is StudyTimelineEntry.Cue -> {
+                            val cue = entry.cue
+                            val isTimed = cue.startMs > 0L || cue.endMs > 0L
+                            val isActiveCue = isTimed && idx == activeTimelineIndex
+                            val subtitleText = buildString {
+                                if (isTimed) append(formatDurationMs(cue.startMs))
+                                if (!cue.speaker.isNullOrBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(cue.speaker)
+                                }
+                            }.ifBlank { null }
+                            InkListRow(
+                                title = cue.text,
+                                subtitle = subtitleText,
+                                accentBar = isActiveCue,
+                                horizontalPadding = 4.dp,
+                                onClick = if (isTimed) ({ onSeekTo(cue.startMs) }) else null
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sticky Export Study Bundle Bar (Markdown + Audio side-by-side)
+        if (!isRadio) {
+            InkHairlineDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InkOutlinedButton(
+                    text = "Notas .md",
+                    icon = Icons.Rounded.Description,
+                    onClick = onExportStudyNotesMd,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("export_study_md_btn")
+                )
+                InkPrimaryButton(
+                    text = "Audio + .md",
+                    icon = Icons.Rounded.IosShare,
+                    onClick = onExportStudyBundle,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("export_study_bundle_btn")
                 )
             }
         }
@@ -247,7 +637,9 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
     onSelectChapter: (ChapterItem) -> Unit,
     onSeekTo: (Long) -> Unit,
     onOpenAddBookmark: () -> Unit,
-    onDeleteBookmark: (Long) -> Unit
+    onDeleteBookmark: (Long) -> Unit,
+    onExportStudyNotesMd: () -> Unit = {},
+    onExportStudyBundle: () -> Unit = {}
 ) {
     val colors = InkTheme.colors
     LazyColumn(
@@ -279,11 +671,11 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
             }
         }
 
-        item { InkSectionHeader(title = "Marcadores (${bookmarks.size})", horizontalPadding = 0.dp) }
+        item { InkSectionHeader(title = "Notas y marcadores (${bookmarks.size})", horizontalPadding = 0.dp) }
         if (!isRadio) {
             item {
                 InkOutlinedButton(
-                    text = "Añadir marcador en ${formatDurationMs(playbackState.positionMs)}",
+                    text = "Añadir nota en ${formatDurationMs(playbackState.positionMs)}",
                     icon = Icons.Rounded.BookmarkAdd,
                     onClick = onOpenAddBookmark,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
@@ -293,8 +685,8 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
         if (bookmarks.isEmpty()) {
             item {
                 InkEmptyState(
-                    title = "Sin marcadores aquí",
-                    subtitle = "Guarda fragmentos clave o citas con tus propias notas.",
+                    title = "Sin notas ni marcadores aquí",
+                    subtitle = "Guarda fragmentos clave o apuntes de estudio con minuto y segundo.",
                     icon = Icons.Rounded.BookmarkBorder
                 )
             }
@@ -314,6 +706,28 @@ internal fun PlayerChaptersAndBookmarksSheetContent(
                         )
                     }
                 )
+            }
+            if (!isRadio) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        InkOutlinedButton(
+                            text = "Notas .md",
+                            icon = Icons.Rounded.Description,
+                            onClick = onExportStudyNotesMd,
+                            modifier = Modifier.weight(1f)
+                        )
+                        InkPrimaryButton(
+                            text = "Audio + .md",
+                            icon = Icons.Rounded.IosShare,
+                            onClick = onExportStudyBundle,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
     }

@@ -256,6 +256,27 @@ class DOCListenRepository(
 
     suspend fun unarchiveFromInbox(guid: String) = db.episodeDao().setInInbox(guid, true)
 
+    suspend fun markEpisodePlayedFromInboxUndo(guid: String) {
+        db.episodeDao().setPlayed(guid, false)
+        db.episodeDao().setInInbox(guid, true)
+    }
+
+    suspend fun archiveBatchFromInbox(guids: List<String>) {
+        guids.forEach { db.episodeDao().setInInbox(it, false) }
+    }
+
+    suspend fun unarchiveBatchFromInbox(guids: List<String>) {
+        guids.forEach { db.episodeDao().setInInbox(it, true) }
+    }
+
+    suspend fun markEpisodesPlayedBatch(guids: List<String>, played: Boolean, autoDeleteFile: Boolean) {
+        guids.forEach { markEpisodePlayed(it, played, autoDeleteFile) }
+    }
+
+    suspend fun deleteEpisodeDownloadsBatch(guids: List<String>) {
+        guids.forEach { deleteEpisodeDownload(it) }
+    }
+
     suspend fun toggleEpisodeFavorite(guid: String, favorite: Boolean) =
         db.episodeDao().setFavorite(guid, favorite)
 
@@ -867,6 +888,248 @@ class DOCListenRepository(
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(72)
+
+    // --- Study Notes & Audio + Markdown Bundle Export (Podcasts & Audiobooks) ---
+    suspend fun getBookmarksOnceForMedia(mediaId: String): List<BookmarkEntity> =
+        db.bookmarkDao().observeForMedia(mediaId).first()
+
+    fun buildStudyNotesMarkdown(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        audioFileName: String? = null
+    ): String {
+        val sortedNotes = bookmarks.sortedBy { it.positionMs }
+        val fmtLabel = when (item.format) {
+            MediaFormat.PODCAST -> "Podcast"
+            MediaFormat.AUDIOBOOK -> "Audiolibro"
+            MediaFormat.RADIO -> "Radio"
+        }
+        val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            .format(java.util.Date())
+        return buildString {
+            appendLine("# ${item.title}")
+            appendLine()
+            if (item.subtitle.isNotBlank()) {
+                appendLine("- **Programa / Capítulo:** ${item.subtitle}")
+            }
+            appendLine("- **Formato:** $fmtLabel")
+            if (item.durationMs > 0L) {
+                appendLine("- **Duración:** ${formatMsMarkdown(item.durationMs)}")
+            }
+            if (!audioFileName.isNullOrBlank()) {
+                appendLine("- **Archivo de audio:** `$audioFileName`")
+            }
+            appendLine("- **Exportado:** $dateStr")
+            appendLine()
+            appendLine("## Notas de estudio (${sortedNotes.size})")
+            appendLine()
+            if (sortedNotes.isEmpty()) {
+                appendLine("_Sin notas guardadas todavía._")
+            } else {
+                sortedNotes.forEach { bm ->
+                    val ts = formatMsMarkdown(bm.positionMs)
+                    appendLine("- **[$ts]** **${bm.label.trim()}**")
+                    if (bm.note.isNotBlank()) {
+                        bm.note.trim().lines().forEach { line ->
+                            appendLine("  $line")
+                        }
+                    }
+                }
+            }
+            if (transcriptCues.isNotEmpty()) {
+                appendLine()
+                appendLine("## Transcripción (${transcriptCues.size} segmentos)")
+                appendLine()
+                transcriptCues.forEach { cue ->
+                    val ts = if (cue.startMs > 0L || cue.endMs > 0L) "**[${formatMsMarkdown(cue.startMs)}]** " else ""
+                    val speaker = if (!cue.speaker.isNullOrBlank()) "_${cue.speaker}:_ " else ""
+                    appendLine("- $ts$speaker${cue.text.trim()}")
+                }
+            }
+        }
+    }
+
+    suspend fun exportStudyNotesMarkdownToUri(
+        uri: Uri,
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val md = buildStudyNotesMarkdown(item, bookmarks, transcriptCues)
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(md.toByteArray(Charsets.UTF_8))
+            } ?: error("No se pudo escribir el archivo Markdown")
+            "Notas Markdown exportadas (${bookmarks.size} notas)"
+        }
+    }
+
+    suspend fun exportStudyBundleAutomatic(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (ext, mime) = detectPlayableExtensionAndMime(item)
+            val safeGroup = sanitizeFileName(
+                if (item.format == MediaFormat.AUDIOBOOK) item.title else item.subtitle
+            ).ifBlank { "Estudio" }
+            val safeBase = sanitizeFileName(
+                if (item.format == MediaFormat.AUDIOBOOK) "${item.title} - ${item.subtitle}" else item.title
+            ).ifBlank { "audio" }
+            val audioFileName = "$safeBase.$ext"
+            val mdFileName = "$safeBase.md"
+            val mdContent = buildStudyNotesMarkdown(item, bookmarks, transcriptCues, audioFileName)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/DOCListen/$safeGroup"
+                // 1. Write Audio file to Downloads/DOCListen/<Group>/
+                writeToMediaStoreDownloads(relativePath, audioFileName, mime) { out ->
+                    writePlayableAudioToStream(item, out)
+                }
+                // 2. Write Markdown notes right beside the audio file
+                writeToMediaStoreDownloads(relativePath, mdFileName, "text/markdown") { out ->
+                    out.write(mdContent.toByteArray(Charsets.UTF_8))
+                }
+                "Paquete guardado en Descargas/DOCListen/$safeGroup/ (audio + .md)"
+            } else {
+                val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                val dir = File(base, "DOCListen/$safeGroup").apply { mkdirs() }
+                FileOutputStream(File(dir, audioFileName)).use { out ->
+                    writePlayableAudioToStream(item, out)
+                }
+                FileOutputStream(File(dir, mdFileName)).use { out ->
+                    out.write(mdContent.toByteArray(Charsets.UTF_8))
+                }
+                "Guardado en ${dir.name}/ ($audioFileName + $mdFileName)"
+            }
+        }
+    }
+
+    suspend fun exportStudyBundleToCustomFolder(
+        item: PlayableAudio,
+        bookmarks: List<BookmarkEntity>,
+        transcriptCues: List<TranscriptCue>,
+        treeUri: Uri
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = DocumentFile.fromTreeUri(context, treeUri)
+                ?: error("No hay acceso a la carpeta seleccionada")
+            val (ext, mime) = detectPlayableExtensionAndMime(item)
+            val safeBase = sanitizeFileName(
+                if (item.format == MediaFormat.AUDIOBOOK) "${item.title} - ${item.subtitle}" else item.title
+            ).ifBlank { "audio" }
+            val audioFileName = "$safeBase.$ext"
+            val mdFileName = "$safeBase.md"
+            val mdContent = buildStudyNotesMarkdown(item, bookmarks, transcriptCues, audioFileName)
+
+            // 1. Write Audio file
+            root.findFile(audioFileName)?.delete()
+            val audioDoc = root.createFile(mime, audioFileName)
+                ?: root.createFile("application/octet-stream", audioFileName)
+                ?: error("No se pudo crear el audio en la carpeta elegida")
+            context.contentResolver.openOutputStream(audioDoc.uri)?.use { out ->
+                writePlayableAudioToStream(item, out)
+            } ?: error("No se pudo escribir el archivo de audio")
+
+            // 2. Write Markdown notes file side-by-side
+            root.findFile(mdFileName)?.delete()
+            val mdDoc = root.createFile("text/markdown", mdFileName)
+                ?: root.createFile("text/plain", mdFileName)
+                ?: error("No se pudo crear el archivo .md en la carpeta elegida")
+            context.contentResolver.openOutputStream(mdDoc.uri)?.use { out ->
+                out.write(mdContent.toByteArray(Charsets.UTF_8))
+            } ?: error("No se pudo escribir el archivo Markdown")
+
+            val folderLabel = root.name ?: "carpeta elegida"
+            "Paquete exportado en $folderLabel/ (audio + notas .md)"
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun writeToMediaStoreDownloads(
+        relativePath: String,
+        fileName: String,
+        mimeType: String,
+        writer: (OutputStream) -> Unit
+    ) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("No se pudo crear $fileName en Descargas")
+        try {
+            context.contentResolver.openOutputStream(uri)?.use(writer)
+                ?: error("No se pudo abrir flujo para $fileName")
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            context.contentResolver.update(uri, done, null, null)
+        } catch (t: Throwable) {
+            context.contentResolver.delete(uri, null, null)
+            throw t
+        }
+    }
+
+    private fun writePlayableAudioToStream(item: PlayableAudio, output: OutputStream) {
+        val local = item.localFilePath
+        if (!local.isNullOrBlank()) {
+            if (local.startsWith("content://")) {
+                context.contentResolver.openInputStream(Uri.parse(local))?.use { input ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                    return
+                }
+            } else {
+                val f = File(local)
+                if (f.exists() && f.length() > 0L) {
+                    FileInputStream(f).use { input -> input.copyTo(output, bufferSize = 32 * 1024) }
+                    return
+                }
+            }
+        }
+        if (item.streamUrl.startsWith("content://")) {
+            context.contentResolver.openInputStream(Uri.parse(item.streamUrl))?.use { input ->
+                input.copyTo(output, bufferSize = 32 * 1024)
+                return
+            }
+        }
+        val req = Request.Builder()
+            .url(item.streamUrl)
+            .header("User-Agent", "DOCListen/1.0 (FOSS Android Audio Player)")
+            .build()
+        exportHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Error descargando audio (HTTP ${resp.code})")
+            val body = resp.body ?: error("Respuesta de audio vacía")
+            body.byteStream().use { input -> input.copyTo(output, bufferSize = 32 * 1024) }
+        }
+    }
+
+    private fun detectPlayableExtensionAndMime(item: PlayableAudio): Pair<String, String> {
+        val candidate = (item.localFilePath ?: item.streamUrl)
+            .substringBefore('?')
+            .substringAfterLast('.', "")
+            .lowercase(Locale.ROOT)
+        return when (candidate) {
+            "m4b" -> "m4b" to "audio/mp4"
+            "m4a", "mp4", "aac" -> "m4a" to "audio/mp4"
+            "ogg", "oga" -> "ogg" to "audio/ogg"
+            "opus" -> "opus" to "audio/opus"
+            "wav" -> "wav" to "audio/wav"
+            "flac" -> "flac" to "audio/flac"
+            else -> "mp3" to "audio/mpeg"
+        }
+    }
+
+    private fun formatMsMarkdown(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%02d:%02d", m, s)
+    }
 
     // --- Helpers ---
     fun episodeToPlayable(ep: EpisodeEntity, podcast: PodcastEntity? = null): PlayableAudio =

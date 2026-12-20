@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -65,6 +66,10 @@ fun PodcastDetailScreen(
     onDeleteDownload: (String) -> Unit,
     onExportEpisode: (EpisodeEntity) -> Unit,
     onToggleEpisodePlayed: (EpisodeEntity) -> Unit,
+    onBatchMarkPlayed: (List<String>, Boolean) -> Unit,
+    onBatchEnqueue: (List<EpisodeEntity>) -> Unit,
+    onBatchDownload: (List<EpisodeEntity>) -> Unit,
+    onBatchDeleteDownloads: (List<String>) -> Unit,
     onUpdateSettings: (Float?, Int, Boolean, Boolean) -> Unit,
     onUnsubscribe: () -> Unit
 ) {
@@ -75,6 +80,12 @@ fun PodcastDetailScreen(
     var searchQuery by remember { mutableStateOf("") }
     var expandDescription by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var selectedGuids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selectionMode = selectedGuids.isNotEmpty()
+
+    BackHandler(enabled = selectionMode) {
+        selectedGuids = emptySet()
+    }
 
     val filtered = remember(episodes, filterMode, sortOldestFirst, searchQuery) {
         val base = when (filterMode) {
@@ -127,10 +138,52 @@ fun PodcastDetailScreen(
                 icon = Icons.Rounded.Podcasts
             )
         } else {
-            LazyColumn(
-                modifier = contentModifier.fillMaxSize().testTag("podcast_detail_screen"),
-                contentPadding = PaddingValues(bottom = 32.dp)
-            ) {
+            val selectedList = remember(filtered, selectedGuids) {
+                filtered.filter { it.guid in selectedGuids }
+            }
+            Column(modifier = contentModifier.fillMaxSize()) {
+                if (selectionMode) {
+                    EpisodeMultiSelectBar(
+                        selectedCount = selectedList.size,
+                        totalCount = filtered.size,
+                        showArchive = false,
+                        showMarkUnplayed = true,
+                        hasDownloadedSelected = selectedList.any { it.downloadStatus == "COMPLETED" },
+                        onSelectAllToggle = {
+                            selectedGuids = if (selectedList.size == filtered.size) {
+                                emptySet()
+                            } else {
+                                filtered.map { it.guid }.toSet()
+                            }
+                        },
+                        onClear = { selectedGuids = emptySet() },
+                        onMarkPlayed = {
+                            onBatchMarkPlayed(selectedList.map { it.guid }, true)
+                            selectedGuids = emptySet()
+                        },
+                        onMarkUnplayed = {
+                            onBatchMarkPlayed(selectedList.map { it.guid }, false)
+                            selectedGuids = emptySet()
+                        },
+                        onEnqueue = {
+                            onBatchEnqueue(selectedList)
+                            selectedGuids = emptySet()
+                        },
+                        onDownload = {
+                            onBatchDownload(selectedList)
+                            selectedGuids = emptySet()
+                        },
+                        onDeleteDownloads = {
+                            onBatchDeleteDownloads(selectedList.filter { it.downloadStatus == "COMPLETED" }.map { it.guid })
+                            selectedGuids = emptySet()
+                        },
+                        onArchive = {}
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("podcast_detail_screen"),
+                    contentPadding = PaddingValues(bottom = 32.dp)
+                ) {
                 item {
                     val cleanDescription = remember(podcast.description) {
                         RssAndOpmlParser.stripHtml(podcast.description)
@@ -245,6 +298,12 @@ fun PodcastDetailScreen(
                         isPlayingHere = ep.guid == activeMediaId,
                         showArchiveButton = false,
                         fullTitle = fullEpisodeTitles,
+                        selectionMode = selectionMode,
+                        isSelected = ep.guid in selectedGuids,
+                        onToggleSelect = {
+                            selectedGuids = if (ep.guid in selectedGuids) selectedGuids - ep.guid else selectedGuids + ep.guid
+                        },
+                        onStartMultiSelect = { selectedGuids = selectedGuids + ep.guid },
                         onPlay = { onPlayEpisode(ep) },
                         onEnqueue = { onEnqueueEpisode(ep, false) },
                         onEnqueueNext = { onEnqueueEpisode(ep, true) },
@@ -255,6 +314,7 @@ fun PodcastDetailScreen(
                         onArchive = {}
                     )
                 }
+            }
             }
         }
     }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -67,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -140,13 +143,17 @@ fun NowPlayingScreen(
     onCancelSleep: () -> Unit,
     onSelectChapter: (ChapterItem) -> Unit,
     onAddBookmark: (label: String, note: String) -> Unit,
+    onAddStudyNote: (positionMs: Long, label: String, note: String) -> Unit = { _, label, note -> onAddBookmark(label, note) },
     onDeleteBookmark: (Long) -> Unit,
+    onExportStudyNotesMd: () -> Unit = {},
+    onExportStudyBundle: () -> Unit = {},
     onPlayQueueItem: (QueueItemEntity) -> Unit,
     onCancelAutoNext: () -> Unit,
     onPlayAutoNextNow: () -> Unit
 ) {
     var activeSheet by remember { mutableStateOf<PlayerToolSheet?>(null) }
     var showBookmarkDialog by remember { mutableStateOf(false) }
+    var capturedNotePositionMs by remember { mutableLongStateOf(0L) }
 
     BackHandler(onBack = {
         if (activeSheet != null) {
@@ -271,10 +278,13 @@ fun NowPlayingScreen(
                 if (item != null && item.format != MediaFormat.RADIO) {
                     PlayerTransportIcon(
                         icon = Icons.Rounded.BookmarkAdd,
-                        contentDescription = "Guardar marcador rápido",
+                        contentDescription = "Añadir nota de estudio en este segundo",
                         iconSize = 26.dp,
                         touchSize = 50.dp,
-                        onClick = { showBookmarkDialog = true },
+                        onClick = {
+                            capturedNotePositionMs = playbackState.positionMs
+                            showBookmarkDialog = true
+                        },
                         modifier = Modifier.testTag("player_add_bookmark_btn")
                     )
                 } else if (item != null) {
@@ -473,7 +483,15 @@ fun NowPlayingScreen(
                                         modifier = Modifier.testTag("player_radio_fav_btn")
                                     )
                                 }
-                                MediaFormat.AUDIOBOOK -> Unit
+                                MediaFormat.AUDIOBOOK -> {
+                                    InkIconButton(
+                                        icon = Icons.Rounded.IosShare,
+                                        contentDescription = "Exportar capítulo y notas de estudio",
+                                        bordered = false,
+                                        onClick = onExportStudyBundle,
+                                        modifier = Modifier.testTag("player_audiobook_export_btn")
+                                    )
+                                }
                             }
                         }
 
@@ -792,10 +810,18 @@ fun NowPlayingScreen(
                             playbackState = playbackState,
                             isRadio = isRadio,
                             showNotesHtml = item.showNotesHtml,
-                            onSeekTo = {
-                                onSeekTo(it)
-                                activeSheet = null
-                            }
+                            bookmarks = bookmarks,
+                            onSeekTo = onSeekTo,
+                            onPreviousTrack = onPrevious,
+                            onNextTrack = onNext,
+                            onSelectChapter = onSelectChapter,
+                            onOpenAddStudyNote = {
+                                capturedNotePositionMs = playbackState.positionMs
+                                showBookmarkDialog = true
+                            },
+                            onDeleteBookmark = onDeleteBookmark,
+                            onExportStudyNotesMd = onExportStudyNotesMd,
+                            onExportStudyBundle = onExportStudyBundle
                         )
                     }
                     PlayerToolSheet.CHAPTERS -> {
@@ -812,10 +838,12 @@ fun NowPlayingScreen(
                                 activeSheet = null
                             },
                             onOpenAddBookmark = {
-                                activeSheet = null
+                                capturedNotePositionMs = playbackState.positionMs
                                 showBookmarkDialog = true
                             },
-                            onDeleteBookmark = onDeleteBookmark
+                            onDeleteBookmark = onDeleteBookmark,
+                            onExportStudyNotesMd = onExportStudyNotesMd,
+                            onExportStudyBundle = onExportStudyBundle
                         )
                     }
                     PlayerToolSheet.AUDIO_FX -> {
@@ -844,29 +872,82 @@ fun NowPlayingScreen(
     }
 
     if (showBookmarkDialog && item != null) {
-        var bmTitle by remember { mutableStateOf("Momento ${formatDurationMs(playbackState.positionMs)}") }
-        var bmNote by remember { mutableStateOf("") }
+        var timestampText by remember(capturedNotePositionMs) {
+            mutableStateOf(formatDurationMs(capturedNotePositionMs))
+        }
+        var bmTitle by remember(capturedNotePositionMs) {
+            mutableStateOf("")
+        }
+        var bmNote by remember(capturedNotePositionMs) {
+            mutableStateOf("")
+        }
+        val noteBoxShape = InkTheme.shapes.control(roundedRadius = 10.dp, pillRadius = 16.dp)
         InkDialog(
-            title = "Nuevo marcador",
+            title = "Nota de estudio",
             onDismissRequest = { showBookmarkDialog = false },
             dismissText = "Cancelar",
             confirmText = "Guardar",
             onConfirm = {
-                onAddBookmark(bmTitle, bmNote)
+                val targetMs = parseTimestampToMs(timestampText) ?: capturedNotePositionMs
+                val finalTitle = bmTitle.trim().ifBlank { "Apunte ${formatDurationMs(targetMs)}" }
+                onAddStudyNote(targetMs, finalTitle, bmNote.trim())
                 showBookmarkDialog = false
             }
         ) {
+            Text(
+                text = "Se guardará sincronizada en la línea de tiempo (como una transcripción) y podrás exportarla en Markdown (.md) junto al audio.",
+                style = InkTheme.typography.caption,
+                color = colors.inkMuted
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "MINUTO Y SEGUNDO (MM:SS)",
+                style = InkTheme.typography.badge,
+                color = colors.inkSecondary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             InkSearchBar(
-                query = bmTitle,
-                onQueryChange = { bmTitle = it },
-                placeholder = "Título del marcador"
+                query = timestampText,
+                onQueryChange = { timestampText = it },
+                placeholder = "MM:SS o HH:MM:SS",
+                modifier = Modifier.testTag("study_note_timestamp_input")
             )
             Spacer(modifier = Modifier.height(8.dp))
             InkSearchBar(
-                query = bmNote,
-                onQueryChange = { bmNote = it },
-                placeholder = "Nota personal o cita (opcional)"
+                query = bmTitle,
+                onQueryChange = { bmTitle = it },
+                placeholder = "Título o concepto clave",
+                modifier = Modifier.testTag("study_note_title_input")
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 96.dp)
+                    .clip(noteBoxShape)
+                    .background(colors.ink.copy(alpha = 0.05f), noteBoxShape)
+                    .border(InkTheme.spacing.strokeDefault, colors.hairline, noteBoxShape)
+                    .padding(12.dp)
+            ) {
+                if (bmNote.isEmpty()) {
+                    Text(
+                        text = "Escribe tu nota, resumen o cita de estudio...",
+                        style = InkTheme.typography.body,
+                        color = colors.inkMuted
+                    )
+                }
+                BasicTextField(
+                    value = bmNote,
+                    onValueChange = { bmNote = it },
+                    textStyle = InkTheme.typography.body.copy(color = colors.ink),
+                    cursorBrush = SolidColor(colors.ink),
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("study_note_body_input")
+                )
+            }
         }
     }
 }
